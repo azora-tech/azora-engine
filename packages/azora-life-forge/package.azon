@@ -5,5 +5,7 @@ package: {
     kind: "core"
 }
 dependencies: {
+    azora-audio: { path: "../azora-audio" }
+    azora-weather: { path: "../azora-weather" }
     azora-render: { path: "../azora-render" }
 }

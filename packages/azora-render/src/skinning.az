@@ -189,11 +189,14 @@ impl App {
                 send3(gpu.enc,sel("setVertexBuffer:offset:atIndex:"),if buffer == 0 then asset.mesh else buffer,offset,(slot as Long)+1)
             }
             fin count = if owner.isValid then packMorphs(world,owner,gpu.scratch+320) else 0
-            if asset.expressionVertices > 0 then portraitUniforms(world,entity,gpu.scratch+176)
+            if asset.expressionVertices > 0 {
+                portraitUniforms(world,entity,gpu.scratch+176)
+                hairUniforms(world,entity,gpu.scratch+288)
+            }
             else azPokeF32(gpu.scratch,188,0.0)
             azPokeF32(gpu.scratch,272,count as Double)
             azPokeF32(gpu.scratch,276,asset.expressionVertices as Double)
-            send3(gpu.enc,sel("setVertexBytes:length:atIndex:"),gpu.scratch,288,5)
+            send3(gpu.enc,sel("setVertexBytes:length:atIndex:"),gpu.scratch,320,5)
             send3(gpu.enc,sel("setVertexBytes:length:atIndex:"),gpu.scratch+320,if count == 0 then 48 else (count as Long)*48,6)
             fin expressions = if asset.expressionVertices > 0 then asset.paletteOffset+64 else 0
             send3(gpu.enc,sel("setVertexBuffer:offset:atIndex:"),asset.mesh,expressions,7)

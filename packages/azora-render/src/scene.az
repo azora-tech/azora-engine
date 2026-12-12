@@ -740,6 +740,7 @@ impl App {
         let sources = ensureStorage<MeshGeometry>(world)
         let streamed = ensureStorage<Streamed>(world)
         let edits = ensureStorage<InstanceGeometry>(world)
+        let responses = ensureStorage<SpeechDisplacement>(world)
         for i: Int in 0..<self.gpu.sceneMeshes.rows.size {
             fin slot = self.gpu.sceneMeshes.meshSlots[i]
             fin model = self.gpu.sceneMeshes.models[slot].&
@@ -751,7 +752,9 @@ impl App {
             fin entity = storageEntityAt<Mesh3d>(store, row)
             fin color = sceneAlbedo(world, entity)
             fin pipeline = self.scenePipeline(world, entity)
-            fin turned = if store.values[row].shape == .Cylinder then mat4Mul(model, mat4RotationZ(1.5707963267948966)) else copyMat4(model)
+            fin turned = if store.values[row].shape == .Cylinder then mat4Mul(model, mat4RotationZ(1.5707963267948966))
+                else if storageHas<SpeechDisplacement>(responses,entity) then articulatedModel(world,entity,model)
+                else copyMat4(model)
             if storageHas<MeshGeometry>(sources,entity) {
                 fin path = storageGet<MeshGeometry>(sources,entity).name
                 fin edit = storageIndexOf<InstanceGeometry>(edits,entity)

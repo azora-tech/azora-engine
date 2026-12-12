@@ -152,15 +152,79 @@ func packMorphs(world: World!, owner: Entity, target: Long): Int {
         while world.isAlive(parent) && parent != owner then parent = world.getParent(parent)
         if parent != owner || !storageHas<Transform>(poses,node) then continue
         fin pose = storageGet<Transform>(poses,node)
-        if pose.translation.lengthSquared < 1.0e-14 then continue
+        var shift = pose.translation.clone()
+        if storageHas<SpeechPose>(ensureStorage(world),owner) && storageHas<SpeechDisplacement>(ensureStorage(world),node) {
+            fin voice = storageGet<SpeechPose>(ensureStorage(world),owner)
+            fin d = storageGet<SpeechDisplacement>(ensureStorage(world),node)
+            shift = shift.add(speechOffset(d,voice))
+        }
+        if shift.lengthSquared < 1.0e-14 then continue
         fin at = target+(count as Long)*48
         morphVector(at,region.center)
         morphVector(at+16,.(1.0/region.radius.x,1.0/region.radius.y,1.0/region.radius.z))
-        morphVector(at+32,pose.translation)
+        morphVector(at+32,shift)
         count++
         if count == 64 then break
     }
     return count
+}
+
+@Component
+@Inspectable(title: "Speech • Morph response", category: "Animation", icon: "user")
+pack SpeechDisplacement derives Clone {
+    var jaw: Vec3 = .(0.0,0.0,0.0)
+    var pucker: Vec3 = .(0.0,0.0,0.0)
+    var smile: Vec3 = .(0.0,0.0,0.0)
+    var stretch: Double = 0.0
+}
+
+func speechOffset(d: SpeechDisplacement&, voice: SpeechPose&): Vec3 =
+    d.jaw.scale(voice.jaw).add(d.pucker.scale(voice.pucker)).add(d.smile.scale(voice.smile))
+
+/** Rigid facial pieces use local mesh units. Keep the saved rest transform
+ * intact so the same motion is sampled in every lighting pass. */
+func articulatedModel(world: World!, entity: Entity, model: Mat4&): Mat4 {
+    fin d = storageGet<SpeechDisplacement>(ensureStorage(world),entity)
+    let poses = ensureStorage<SpeechPose>(world)
+    var parent = entity
+    var depth = 0
+    while world.isAlive(parent) && depth < 64 {
+        if storageHas<SpeechPose>(poses,parent) {
+            fin voice = storageGet<SpeechPose>(poses,parent)
+            fin shift = speechOffset(d,voice)
+            return mat4Mul(mat4Mul(model,mat4Translation(shift.x,shift.y,shift.z)),mat4Scale(1.0,1.0+d.stretch*voice.jaw,1.0))
+        }
+        parent = world.getParent(parent)
+        depth++
+    }
+    return copyMat4(model)
+}
+
+/** Local offsets of the two movable guides. Hair roots stay on the scalp. */
+@Component
+pack HairPose {
+    var bend: Vec3 = .(0.0,0.0,0.0)
+    var tip: Vec3 = .(0.0,0.0,0.0)
+}
+
+func hairUniforms(world: World!, owner: Entity, target: Long) {
+    let hair = ensureStorage<HairPose>(world)
+    fin at = storageIndexOf<HairPose>(hair,owner)
+    if at < 0 {
+        morphVector(target,.(0.0,0.0,0.0))
+        morphVector(target+16,.(0.0,0.0,0.0))
+        return
+    }
+    morphVector(target,hair.values[at].bend)
+    morphVector(target+16,hair.values[at].tip)
+}
+
+/** Transient additive articulation supplied by a voice or a game system. */
+@Component
+pack SpeechPose {
+    var jaw: Double
+    var pucker: Double
+    var smile: Double
 }
 
 /** Face channels are local to one portrait. A child track can animate each
@@ -223,5 +287,11 @@ func portraitUniforms(world: World!, owner: Entity, target: Long) {
         fin weight = storageGet<Transform>(poses,node).translation.y*100.0
         fin floor: Double = if slot >= 7 then -1.0 else 0.0
         azPokeF32(target,48+(slot as Long)*4,if weight < floor then floor else if weight > 1.0 then 1.0 else weight)
+    }
+    if storageHas<SpeechPose>(ensureStorage(world),owner) {
+        fin voice = storageGet<SpeechPose>(ensureStorage(world),owner)
+        azPokeF32(target,64,voice.smile+peekFloat32(target,64)*0.45)
+        azPokeF32(target,68,voice.jaw)
+        azPokeF32(target,72,voice.pucker)
     }
 }

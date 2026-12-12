@@ -10,6 +10,8 @@ import engine.render.geometry
 import engine.render.skincontrols
 import engine.lifeforge.rig
 import engine.lifeforge.ik
+import engine.lifeforge.speech
+import engine.lifeforge.dynamics
 import engine.lifeforge.tailoring
 
 enum LifeKind: Int { Human(0) Animal(1) Creature(2) }
@@ -163,18 +165,23 @@ func humanHead(world: World!, head: Entity, look: Anatomy&) {
         oscillate(world,brow,.(0.0,0.0,s*4.0),0.002)
         lifeShape(world,head,"Nostril",.(s*0.007,-0.027,0.111),.(0.006,0.0028,0.003),dark)
     }
-    lifeShape(world,head,"Mouth",.(0.0,-0.048,0.095),.(0.04,0.005,0.004),dark)
+    fin mouth = lifeShape(world,head,"Mouth",.(0.0,-0.048,0.095),.(0.04,0.005,0.004),dark)
+    storageInsert<SpeechDisplacement>(ensureStorage(world),mouth,.(jaw: .(0.0,-2.0,0.0),stretch: 4.0))
     lifeShape(world,head,"Upper lip",.(0.0,-0.045,0.096),.(0.044,0.006,0.007),lips)
     fin jaw = lifeNode(world,head,"Jaw",.(0.0,-0.026,0.026))
-    lifeShape(world,jaw,"Lower lip",.(0.0,-0.025,0.0675),.(0.041,0.007,0.007),lips)
+    fin lower = lifeShape(world,jaw,"Lower lip",.(0.0,-0.025,0.0675),.(0.041,0.007,0.007),lips)
+    storageInsert<SpeechDisplacement>(ensureStorage(world),lower,.(jaw: .(0.0,-2.95,0.0),pucker: .(0.0,0.0,0.85)))
     oscillate(world,jaw,.(2.0,0.0,0.0))
     if look.hair != .None {
         lifeShape(world,head,"Crown",.(0.0,0.055,-0.016),.(0.172,0.142,0.192),look.hairColor.clone())
         for i: Int in 0..<24 {
             fin angle = (i as Double)*0.178-2.04
             fin length: Double = if look.hair == .Long then 0.24 else 0.126
-            lifeShape(world,head,"Hair lock ${i+1}",.(sin(angle)*0.075,0.07-length*0.5,-cos(angle)*0.084),
+            fin lock = lifeShape(world,head,"Hair lock ${i+1}",.(sin(angle)*0.075,0.07-length*0.5,-cos(angle)*0.084),
                 .(0.036,length,0.042),look.hairColor.clone())
+            tailorPatterns(world)
+            storageInsert<MeshGeometry>(ensureStorage(world),lock,.("life.lock"))
+            storageInsert<SecondaryMotion>(ensureStorage(world),lock,.(frequency: 2.6+0.3*sin(angle),travel: 0.32))
         }
     }
 }
@@ -193,6 +200,8 @@ func faceKey(world: World!, node: Entity, frame: Int, value: Double) {
  * expression weights, leaving the body, wardrobe and limb rig independent. */
 func portraitHead(world: World!, head: Entity, look: Anatomy&, asset: LifeSkin&) {
     storageInsert<LifeSkin>(ensureStorage(world),head,asset.clone())
+    storageInsert<Speech>(ensureStorage(world),head,.())
+    storageInsert<SecondaryMotion>(ensureStorage(world),head,.(part: .Hair,frequency: 2.65,damping: 0.55,travel: 0.046))
     storageInsert<Portrait>(ensureStorage(world),head,portraitMaterial(look))
     fin channels: Array<FaceChannel> = [.BlinkLeft,.BlinkRight,.BrowLeft,.BrowRight,.Smile,.JawOpen,.Pucker,.LookX,.LookY]
     for channel in channels {
@@ -247,6 +256,8 @@ func garment(world: World!, joint: Entity, name: String, at: Vec3, size: Vec3, c
     if pattern != "" {
         tailorPatterns(world)
         storageInsert<MeshGeometry>(ensureStorage(world),piece,.(pattern))
+        fin loose = pattern == "life.coat"
+        storageInsert<SecondaryMotion>(ensureStorage(world),piece,.(frequency: if loose then 2.4 else 3.8,travel: if loose then 0.165 else 0.059))
     }
     storageInsert<Visibility>(ensureStorage(world),piece,.())
     return piece
@@ -275,6 +286,9 @@ func dressPart(world: World!, part: Entity, slot: WardrobePart&, outfit: Outfit,
     storageInsert<Visibility>(ensureStorage(world),part,.(visible: visible))
     if layer == .Button then return
     fin uncovered = (layer == .Sleeve && outfit == .Base) || (layer == .Cuff && outfit != .Coat)
+    let motion = ensureStorage<SecondaryMotion>(world)
+    fin at = storageIndexOf<SecondaryMotion>(motion,part)
+    if at >= 0 then motion.values[at].enabled = !uncovered
     var material = storageGetOrDefault<StandardMaterial>(ensureStorage(world),part,.())
     material.color = if uncovered then slot.complexion.clone() else fabric.clone()
     storageInsert<StandardMaterial>(ensureStorage(world),part,take material)
@@ -286,11 +300,47 @@ func fitGarment(world: World!, part: Entity, slot: GarmentSlot, look: Anatomy&) 
     dressPart(world,part,layer,look.outfit,look.fabric)
 }
 
+/** Generate one 90-frame take containing three walking or five running
+ * strides. Keys stay editable, including knee flexion and toe clearance. */
+func strideTrack(world: World!, node: Entity, role: String, phase: Double) {
+    var track = storageGetOrDefault<RigTrack>(ensureStorage(world),node,.())
+    fin rest = storageGet<Transform>(ensureStorage(world),node)
+    for clip: Int in 1..<3 {
+        fin run = clip == 2
+        fin steps = if run then 5 else 3
+        fin samples = steps*8
+        for k: Int in 0..<(samples+1) {
+            fin a = (k as Double)*PI/4.0
+            fin swing = phase*cos(a)
+            fin lift = realMaxOf(0.0,phase*sin(a))
+            var pose = rest.clone()
+            when role {
+                "spine" -> {
+                    pose.translation.y += (if run then 0.045 else 0.018)*(0.5-0.5*cos(2.0*a))
+                    pose.translation.x += (if run then 0.012 else 0.019)*sin(a)
+                    pose.rotation = .(if run then 9.0 else 2.0,cos(a)*(if run then 8.0 else 4.0),sin(a)*2.0)
+                }
+                "head" -> pose.rotation = .(if run then -7.0+1.6*sin(2.0*a) else -1.5,-cos(a)*3.2,-sin(a)*1.5)
+                "arm" -> pose.rotation.x = swing*(if run then 36.0 else 19.0)
+                "elbow" -> pose.rotation.x = if run then -76.0-12.0*swing else -16.0-7.0*swing
+                "hip" -> pose.rotation.x = swing*(if run then 43.0 else 24.0)-(if run then 24.0 else 8.0)
+                "knee" -> pose.rotation.x = (if run then 16.0 else 7.0)+lift*(if run then 79.0 else 38.0)
+                else -> pose.rotation.x = -swing*13.0-lift*18.0
+            }
+            // Appending in time order avoids reparsing the whole clip at every sample.
+            fin frame = (k*90+samples/2)/samples
+            track.keys += "${clip},${frame},${keyVector(pose.translation)},${keyVector(pose.rotation)},${keyVector(pose.scale)};"
+        }
+    }
+    storageInsert<RigTrack>(ensureStorage(world),node,take track)
+}
+
 func buildLife(world: World!, at: Vec3&, look: Anatomy&, portrait: LifeSkin& = .()): Entity {
     fin hasPortrait = portrait.mesh != "" && portrait.albedo != ""
     fin human = look.kind == .Human
     fin root = lifeNode(world,::invalid,if human then "Human" else if look.kind == .Animal then "Animal" else "Creature",at.clone(),false)
     storageInsert<LifeRig>(ensureStorage(world),root,.())
+    if !human || !hasPortrait then storageInsert<Speech>(ensureStorage(world),root,.())
     fin height = realClampTo(look.height,0.2,12.0)/1.76
     fin width = realClampTo(look.breadth,0.3,3.0)
     storageInsert<Transform>(ensureStorage(world),root,.(translation: at.clone(),scale: .(height,height,height)))
@@ -327,6 +377,8 @@ func buildLife(world: World!, at: Vec3&, look: Anatomy&, portrait: LifeSkin& = .
     else {
         lifeShape(world,head,"Skull",.(0.0,0.0,0.0),.(0.43,0.42,0.46),coat)
         lifeShape(world,head,"Muzzle",.(0.0,-0.063,0.2),.(0.24,0.21,0.25),coat)
+        fin mandible = lifeShape(world,head,"Jaw",.(0.0,-0.142,0.205),.(0.195,0.08,0.21),coat)
+        storageInsert<SpeechDisplacement>(ensureStorage(world),mandible,.(jaw: .(0.0,-1.7,-0.1)))
         lifeShape(world,head,"Nose",.(0.0,-0.03,0.305),.(0.105,0.079,0.08),dark)
         for side: Int in 0..<2 {
             fin sign: Double = if side == 0 then -1.0 else 1.0
@@ -337,6 +389,8 @@ func buildLife(world: World!, at: Vec3&, look: Anatomy&, portrait: LifeSkin& = .
             lifeKey(world,eye,51,.(0.0,0.0,0.0))
         }
     }
+    strideTrack(world,spine,"spine",1.0)
+    strideTrack(world,head,"head",1.0)
     fin pairs = if look.pairs < 0 then 0 else if look.pairs > 12 then 12 else look.pairs
     for pair: Int in 0..<pairs {
         for side: Int in 0..<2 {
@@ -370,14 +424,10 @@ func buildLife(world: World!, at: Vec3&, look: Anatomy&, portrait: LifeSkin& = .
                         .(0.028,if digit == 0 then 0.066 else 0.09,0.021),look.skin.clone())
                 }
             }
-            // Clip 1 is a gait. Clip 0 retains the breathing pose.
-            var gait = storageGet<RigTrack>(ensureStorage(world),joint).clone()
-            var step = storageGet<Transform>(ensureStorage(world),joint).clone()
-            for k: Int in 0..<5 {
-                step.rotation.x = sign*(if pair % 2 == 0 then 1.0 else -1.0)*(if k % 2 == 0 then 25.0 else -25.0)
-                writeKey(gait,1,k*90/4,step)
-            }
-            storageInsert<RigTrack>(ensureStorage(world),joint,take gait)
+            fin phase = sign*(if pair % 2 == 0 then 1.0 else -1.0)
+            strideTrack(world,joint,if arm then "arm" else "hip",phase)
+            strideTrack(world,bend,if arm then "elbow" else "knee",phase)
+            if !arm then strideTrack(world,end,"ankle",phase)
         }
     }
     var parent = spine

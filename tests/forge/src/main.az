@@ -12,6 +12,9 @@ import engine.scene.io
 import engine.vehicles
 import engine.vehicles.workshop
 import engine.lifeforge
+import engine.render.geometry
+import engine.weather.wind
+import engine.physics.core
 
 func checkWheels(count: Int) {
     var world: World = .()
@@ -128,7 +131,91 @@ func testLimbIK() {
     assert !solveLimb(upper,hinge,.(),goal,pole) panic "degenerate limb"
 }
 
+func testVoice() {
+    // Mono 8 kHz, 20 ms of silence, 20 ms of a voiced tone, 20 ms of silence.
+    var audio = Blob(azAlloc(1004),1004)
+    defer { audio.release() }
+    for i: Int in 0..<1004 then azPoke8(audio.data,i as Long,0)
+    fin header = "RIFF    WAVEfmt "
+    for i: Int in 0..<16 then azPoke8(audio.data,i as Long,charAt(header,i) as Int)
+    azPoke8(audio.data,16,16)
+    azPoke8(audio.data,20,1)
+    azPoke8(audio.data,22,1)
+    azPoke8(audio.data,24,64)
+    azPoke8(audio.data,25,31)
+    azPoke8(audio.data,34,16)
+    for i: Int in 0..<4 then azPoke8(audio.data,(36+i) as Long,charAt("data",i) as Int)
+    azPoke8(audio.data,40,192)
+    azPoke8(audio.data,41,3)
+    for i: Int in 160..<320 then azPoke8(audio.data,(45+i*2) as Long,if i%40 < 20 then 35 else 221)
+    fin curve = voiceEnvelope(audio)
+    assert curve.size == 6 && curve[0].open == 0.0 && curve[5].open == 0.0 panic "speech silence"
+    assert curve[2].open > 0.1 && curve[2].round > 0.0 panic "speech energy"
+    audio.size = 999
+    assert voiceEnvelope(audio).size == 0 panic "truncated speech"
+    var world: World = .()
+    fin root = buildLife(world,.(0.0,0.0,0.0),.(),.("custom.azskin","custom.png"))
+    fin face = voiceSource(world,root)
+    assert face == storageEntityAt<Portrait>(ensureStorage(world),0) panic "voice routing"
+    fin before = writeScene(world)
+    storageInsert<SpeechPose>(ensureStorage(world),face,.(0.3,0.1,0.15))
+    fin buffer = azAlloc(96)
+    portraitUniforms(world,face,buffer)
+    assert peekFloat32(buffer,68) > 0.29 && peekFloat32(buffer,72) > 0.09 panic "speech uniforms"
+    stopSpeaking(world,root)
+    portraitUniforms(world,face,buffer)
+    assert peekFloat32(buffer,68) == 0.0 && writeScene(world) == before panic "stop restores rest"
+    azFree(buffer)
+}
+
+func testDynamics() {
+    var world: World = .()
+    fin actor = buildLife(world,.(0.0,0.0,0.0),.(outfit: .Coat),.("custom.azskin","custom.png"))
+    fin head = voiceSource(world,actor)
+    fin shirt = storageEntityAt<WardrobePart>(ensureStorage(world),0)
+    fin before = writeScene(world)
+    simulateSecondary(world,0.0,1.0/60.0)
+    assert storageGet<HairPose>(ensureStorage(world),head).tip.length == 0.0 panic "calm"
+    fin wind = world.spawn()
+    storageInsert<Wind>(ensureStorage(world),wind,.(speed: 8.0,direction: 270.0,gusts: 0.0,turbulence: 0.0))
+    for k: Int in 1..<26 then simulateSecondary(world,(k as Double)/60.0,1.0/60.0)
+    fin hair = storageGet<HairPose>(ensureStorage(world),head)
+    assert hair.tip.x > 0.026 && hair.tip.length <= 0.04601 && hair.tip.x > hair.bend.x panic "hair wind"
+    fin edits = storageGet<InstanceGeometry>(ensureStorage(world),shirt)
+    fin src = storageGet<MeshGeometry>(ensureStorage(world),shirt).name
+    fin original = ensureStorage<GeometryAsset>(world).values[geometryIndex(world,src)].vertices.&
+    var moved = false
+    for i: Int in 0..<(edits.rest.size/6) {
+        fin at = i*6
+        assert original[at] == edits.rest[at] panic "rest asset changed"
+        if edits.rest[at+1] == 0.5 then assert edits.asset.vertices[at] == edits.rest[at] panic "pinned shoulder"
+        if edits.rest[at+1] == -0.5 && edits.asset.vertices[at] > edits.rest[at]+0.01 then moved = true
+    }
+    assert moved panic "free hem"
+    world.despawn(wind)
+    for k: Int in 0..<60 then simulateSecondary(world,1.0+(k as Double)/60.0,1.0/60.0)
+    assert storageGet<HairPose>(ensureStorage(world),head).tip.length < 0.0001 panic "settles"
+    assert writeScene(world) == before panic "simulation not serialized"
+    for clip: Int in 1..<3 {
+        storageInsert<LifeRig>(ensureStorage(world),actor,.(clip: clip))
+        var peak: Double = 0.0
+        for frame: Int in 0..<32 {
+            fin seconds = (frame as Double)/60.0
+            poseRigs(world,seconds)
+            simulateSecondary(world,seconds,1.0/60.0)
+            peak = realMaxOf(peak,storageGet<HairPose>(ensureStorage(world),head).tip.length)
+        }
+        assert peak > 0.0004 panic "motion from gait"
+    }
+    storageRemove<SecondaryMotion>(ensureStorage(world),head)
+    storageRemove<SecondaryMotion>(ensureStorage(world),shirt)
+    simulateSecondary(world,2.0,0.0)
+    assert !storageHas<HairPose>(ensureStorage(world),head) && !storageHas<InstanceGeometry>(ensureStorage(world),shirt) panic "cleanup"
+}
+
 func main() {
+    testVoice()
+    testDynamics()
     testPortrait()
     testLimbIK()
     testSkinJoints()

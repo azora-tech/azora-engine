@@ -46,6 +46,8 @@ func stitch(world: World!, name: String, profile: Array<Vec3>&) {
 
 func tailorPatterns(world: World!) {
     if geometryIndex(world,"life.shirt") >= 0 then return
+    stitch(world,"life.lock",[Vec3(0.001,-0.5,0.001),Vec3(0.24,-0.43,0.24),Vec3(0.4,-0.3,0.4),
+        Vec3(0.5,0.0,0.5),Vec3(0.4,0.3,0.4),Vec3(0.24,0.43,0.24),Vec3(0.001,0.5,0.001)])
     stitch(world,"life.shirt",[Vec3(0.001,-0.5,0.001),Vec3(0.42,-0.5,0.40),Vec3(0.46,-0.46,0.42),
         Vec3(0.42,-0.23,0.36),Vec3(0.405,-0.16,0.35),Vec3(0.47,0.11,0.46),Vec3(0.50,0.23,0.44),
         Vec3(0.54,0.32,0.38),Vec3(0.52,0.38,0.34),Vec3(0.35,0.43,0.29),Vec3(0.16,0.50,0.23),Vec3(0.001,0.5,0.001)])

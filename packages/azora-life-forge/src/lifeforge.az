@@ -4,3 +4,5 @@ exposed import engine.lifeforge.ik
 exposed import engine.lifeforge.anatomy
 exposed import engine.lifeforge.skinjoints
 exposed import engine.render.skincontrols
+exposed import engine.lifeforge.speech
+exposed import engine.lifeforge.dynamics

@@ -1,0 +1,195 @@
+module engine.lifeforge.dynamics
+
+import std.math
+import engine.core
+import engine.ecs
+import engine.math
+import engine.physics.core
+import engine.scene
+import engine.scene.transforms
+import engine.weather.wind
+import engine.render.geometry
+import engine.render.skincontrols
+import engine.lifeforge.rig
+
+@SceneEnum
+enum FlexiblePart: Int { Cloth(0) Hair(1) }
+
+/** The two guides describe a strand or a vertical strip of fabric. Travel is
+ * in head-local metres for hair and fractions of pattern width for cloth. */
+@Component
+@Inspectable(title: "Secondary motion", category: "Animation", icon: "wind")
+pack SecondaryMotion derives Clone {
+    var enabled: Bool = true
+    var part: FlexiblePart = .Cloth
+    @Range(min: 1.0, max: 8.0, step: 0.1)
+    var frequency: Double = 3.4
+    @Range(min: 0.15, max: 1.5, step: 0.05)
+    var damping: Double = 0.63
+    @Range(min: 0.0, max: 2.0, step: 0.05)
+    var windResponse: Double = 1.0
+    @Range(min: 0.0, max: 2.0, step: 0.05)
+    var inertia: Double = 1.0
+    @Range(min: 0.0, max: 0.35, step: 0.005)
+    var travel: Double = 0.08
+}
+
+pack Guide {
+    var shift: Vec3 = .(0.0,0.0,0.0)
+    var velocity: Vec3 = .(0.0,0.0,0.0)
+}
+
+@Component
+pack FlexState {
+    var previous: Vec3 = .(0.0,0.0,0.0)
+    var speed: Vec3 = .(0.0,0.0,0.0)
+    var bend: Guide = .()
+    var tip: Guide = .()
+    var pattern: String = ""
+}
+
+func limitTravel(v: Vec3&, radius: Double): Vec3 =
+    if v.lengthSquared > radius*radius then v.scale(radius/v.length) else v.clone()
+
+func stepGuide(guide: Guide!, target: Vec3&, omega: Double, damping: Double, size: Double, dt: Double) {
+    // Implicit damping keeps even the stiffest guide stable on a long frame.
+    fin kick = target.subtract(guide.shift).scale(omega*omega*dt)
+    guide.velocity = guide.velocity.add(kick).scale(1.0/(1.0+2.0*damping*omega*dt))
+    guide.shift = limitTravel(guide.shift.add(guide.velocity.scale(dt)),size)
+}
+
+func integrateGuides(state: FlexState!, settings: SecondaryMotion&, air: Vec3&, seconds: Double, delta: Double) {
+    fin travel = realClampTo(settings.travel,0.0,0.35)
+    fin omega = realClampTo(settings.frequency,1.0,8.0)*2.0*PI
+    fin damping = realClampTo(settings.damping,0.15,1.5)
+    fin load = limitTravel(air.scale(0.135),1.0)
+    fin flutter = load.length*(0.12*sin(seconds*14.1)+0.05*sin(seconds*23.6))
+    fin goal = limitTravel(load.add(.(-load.z*flutter,0.36*load.lengthSquared+flutter,load.x*flutter)),1.0).scale(travel)
+    var remaining = realClampTo(delta,0.0,0.1)
+    while remaining > 0.0 {
+        fin dt = realMinOf(remaining,1.0/120.0)
+        stepGuide(state.bend,goal.scale(0.32),omega*1.25,damping,travel*0.42,dt)
+        stepGuide(state.tip,state.bend.shift.add(goal.scale(0.68)),omega,damping,travel,dt)
+        remaining -= dt
+    }
+}
+
+/** Tailored patterns run from -0.5 at the hem to 0.5 at the seam.
+ * Evaluate every vertex from rest, including duplicates at panel boundaries.
+ * Limit inward pressure against the body and transform normals by the shear. */
+func drape(edit: InstanceGeometry!, state: FlexState&, seconds: Double) {
+    if edit.rest.size == 0 then edit.rest = edit.asset.vertices.clone()
+    if edit.rest.size != edit.asset.vertices.size then return
+    fin bend = state.bend.shift.&
+    fin tip = state.tip.shift.&
+    fin wave = tip.length*0.14
+    for i: Int in 0..<(edit.rest.size/6) {
+        fin at = i*6
+        fin x = edit.rest[at]
+        fin y = edit.rest[at+1]
+        fin z = edit.rest[at+2]
+        fin t = realClampTo(0.5-y,0.0,1.0)
+        fin f = t*t
+        fin g = 2.0*t*(1.0-t)
+        fin dx = f*tip.x+g*bend.x
+        fin dz = f*tip.z+g*bend.z
+        fin inward = realMinOf(0.0,x*dx+z*dz)/(0.02+x*x+z*z)
+        fin fold = wave*f*sin(12.0*x+9.0*z+6.0*t-seconds*9.0)
+        fin release = fold-0.85*inward
+        edit.asset.vertices[at] = x+dx+x*release
+        edit.asset.vertices[at+1] = y+f*tip.y+g*bend.y+fold*0.5
+        edit.asset.vertices[at+2] = z+dz+z*release
+        fin nx = edit.rest[at+3]
+        fin nz = edit.rest[at+5]
+        fin dy = 2.0*t*(tip.x*nx+tip.z*nz)+2.0*(1.0-2.0*t)*(bend.x*nx+bend.z*nz)
+        fin ny = edit.rest[at+4]+dy
+        fin inv = 1.0/sqrt(0.00000001+nx*nx+ny*ny+nz*nz)
+        edit.asset.vertices[at+3] = nx*inv
+        edit.asset.vertices[at+4] = ny*inv
+        edit.asset.vertices[at+5] = nz*inv
+    }
+    invalidateGeometry(edit.asset)
+}
+
+func releaseGuides(world: World!, node: Entity, state: FlexState&) {
+    if state.pattern == "" then storageRemove<HairPose>(ensureStorage(world),node)
+    else {
+        let edits = ensureStorage<InstanceGeometry>(world)
+        fin at = storageIndexOf<InstanceGeometry>(edits,node)
+        if at >= 0 && edits.values[at].asset.name == state.pattern then storageRemove<InstanceGeometry>(edits,node)
+    }
+}
+
+/** Sample after posing. Preview callers can add a local test breeze without
+ * creating a weather entity or writing a pose back to the scene. */
+func simulateSecondary(world: World!, seconds: Double, delta: Double, breezeRig: Entity = .(-1,0)) {
+    let parts = ensureStorage<SecondaryMotion>(world)
+    let states = ensureStorage<FlexState>(world)
+    var index = storageLength<FlexState>(states)
+    while index > 0 {
+        index--
+        fin node = storageEntityAt<FlexState>(states,index)
+        fin part = storageIndexOf<SecondaryMotion>(parts,node)
+        fin state = states.values[index].&
+        if part < 0 || !parts.values[part].enabled || !visibleInWorld(world,node) ||
+            (parts.values[part].part == .Hair) != (state.pattern == "") ||
+            (state.pattern != "" && (!storageHas<MeshGeometry>(ensureStorage(world),node) ||
+             storageGet<MeshGeometry>(ensureStorage(world),node).name != state.pattern)) {
+            releaseGuides(world,node,state)
+            storageRemove<FlexState>(states,node)
+        }
+    }
+    if storageLength<SecondaryMotion>(parts) == 0 || delta <= 0.0 then return
+    fin field = gatherWindField(world,seconds)
+    let edits = ensureStorage<InstanceGeometry>(world)
+    for i: Int in 0..<storageLength<SecondaryMotion>(parts) {
+        fin node = storageEntityAt<SecondaryMotion>(parts,i)
+        fin settings = parts.values[i].&
+        if !settings.enabled || !visibleInWorld(world,node) then continue
+        fin model = worldMatrix(world,node)
+        fin pos: Vec3 = .(model.m03,model.m13,model.m23)
+        if !storageHas<FlexState>(states,node) {
+            var pattern = ""
+            if settings.part == .Cloth {
+                // Leave unrelated instance edits and project file meshes alone.
+                if storageHas<InstanceGeometry>(edits,node) || !storageHas<MeshGeometry>(ensureStorage(world),node) then continue
+                pattern = storageGet<MeshGeometry>(ensureStorage(world),node).name
+                if pattern == "" || geometryIndex(world,pattern) < 0 || !editGeometry(world,node,"") then continue
+            }
+            storageInsert<FlexState>(states,node,.(previous: pos.clone(),pattern: pattern))
+        }
+        let state: FlexState! = states.values[storageIndexOf<FlexState>(states,node)]
+        fin step = pos.subtract(state.previous)
+        state.previous = pos.clone()
+        if step.length > realMaxOf(0.5,delta*16.0) || delta > 0.25 {
+            state.speed = .(0.0,0.0,0.0)
+            state.bend = .()
+            state.tip = .()
+        } else {
+            fin velocity = step.scale(1.0/realMaxOf(0.001,delta))
+            state.speed = state.speed.add(velocity.subtract(state.speed).scale(1.0-exp(-delta*28.0)))
+        }
+        var wind = field.at(pos)
+        if breezeRig.isValid && rigOwner(world,node) == breezeRig then wind.x += 6.0+1.6*sin(seconds*3.0)
+        fin air = wind.scale(realClampTo(settings.windResponse,0.0,2.0)).subtract(state.speed.scale(realClampTo(settings.inertia,0.0,2.0)))
+        fin x = Vec3(model.m00,model.m10,model.m20).normalized catch vec3Zero()
+        fin y = Vec3(model.m01,model.m11,model.m21).normalized catch vec3Zero()
+        fin z = Vec3(model.m02,model.m12,model.m22).normalized catch vec3Zero()
+        fin local: Vec3 = .(x.dot(air),y.dot(air),z.dot(air))
+        fin before = state.tip.shift.lengthSquared+state.bend.shift.lengthSquared
+        integrateGuides(state,settings,local,seconds,delta)
+        if settings.part == .Hair {
+            storageInsert<HairPose>(ensureStorage(world),node,.(state.bend.shift.clone(),state.tip.shift.clone()))
+        } else {
+            fin row = storageIndexOf<InstanceGeometry>(edits,node)
+            if row < 0 then storageRemove<FlexState>(states,node)
+            else if before > 1.0e-14 || state.tip.shift.lengthSquared+state.bend.shift.lengthSquared > 1.0e-14 then
+                drape(edits.values[row],state,seconds)
+        }
+    }
+}
+
+@System(phase: .PostUpdate)
+func animateSecondary(world: World!, time: Time&) {
+    simulateSecondary(world,time.elapsedSecs,time.deltaSecs)
+}

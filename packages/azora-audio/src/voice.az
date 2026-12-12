@@ -1,0 +1,190 @@
+module engine.audio.voice
+
+import std.math
+import std.string
+import engine.io
+import engine.objc
+
+/** Mouth movement sampled from the actual playback cursor. */
+pack VoiceSample derives Clone {
+    var open: Double = 0.0
+    var round: Double = 0.0
+    var wide: Double = 0.0
+}
+
+/** Read the chunks instead of assuming a fixed-size WAV header. Synthesized
+ * files on macOS often have a JUNK chunk before the mono PCM data. */
+func voiceEnvelope(blob: Blob&): Array<VoiceSample> {
+    var curve: Array<VoiceSample> = []
+    if !blob.matches(0,"RIFF") || !blob.matches(8,"WAVE") then return curve
+    var at = 12
+    var rate = 0
+    var first = 0
+    var count = 0
+    while at <= blob.size-8 {
+        fin size = blob.i32(at+4)
+        if size < 0 || size > blob.size-at-8 then return curve
+        if blob.matches(at,"fmt ") && size >= 16 {
+            if blob.u16(at+8) != 1 || blob.u16(at+10) != 1 || blob.u16(at+22) != 16 then return curve
+            rate = blob.i32(at+12)
+        }
+        if blob.matches(at,"data") {
+            first = at+8
+            count = size/2
+        }
+        at += 8+size+size%2
+    }
+    if rate < 8000 || rate > 96000 || count < 1 || count > rate*300 then return curve
+    // A window every ten milliseconds. Voiced vowels carry most energy
+    // below 1 kHz. A high zero-crossing rate marks fricatives and consonants.
+    var step = 0
+    while step*rate/100 < count {
+        fin start = step*rate/100
+        fin stop = if start+rate/50 < count then start+rate/50 else count
+        var energy: Double = 0.0
+        var low: Double = 0.0
+        var bass: Double = 0.0
+        var last: Double = 0.0
+        var high: Double = 0.0
+        var mid: Double = 0.0
+        var edges = 0
+        for i: Int in start..<stop {
+            fin x = (blob.i16(first+i*2) as Double)/32768.0
+            low += (x-low)*(1550.0/(rate as Double))
+            mid += (x-mid)*(6200.0/(rate as Double))
+            high += (x-mid)*(x-mid)
+            energy += x*x
+            bass += low*low
+            if (x > 0.0) != (last > 0.0) then edges++
+            last = x
+        }
+        fin rms = sqrt(energy/((stop-start) as Double))
+        fin loud = if rms < 0.009 then 0.0 else 1.0-exp(-5.4*(rms-0.009))
+        fin vowel = exp(-(edges as Double)*0.024)
+        fin dark = sqrt(bass/(energy+0.000001))
+        fin bright = sqrt(high/(energy+0.000001))
+        fin rounded = dark*dark*(1.0-bright)
+        curve.add(VoiceSample(loud*(0.03+0.32*vowel)*(1.0-0.56*rounded),
+            loud*rounded*0.81,loud*bright*0.47))
+        step++
+    }
+    return take curve
+}
+
+enum VoicePhase: Int { Silent(0) Rendering(1) Playing(2) Finished(3) Failed(4) }
+
+/** macOS backend. Keep the task, buffer, clock and audio player per speaker.
+ * The process receives literal arguments, never a shell command. */
+pack VoicePlayback {
+    var task: Long = 0
+    var player: Long = 0
+    var path: String = ""
+    var curve: Array<VoiceSample> = []
+    var phase: VoicePhase = .Silent
+    var elapsed: Double = 0.0
+    var sample: VoiceSample = .()
+}
+
+func clearVoiceFile(path: String) {
+    if path == "" then return
+    send2(send0(cls("NSFileManager"),sel("defaultManager")),sel("removeItemAtPath:error:"),nsString(path),0)
+}
+
+impl VoicePlayback {
+    func !.stop() {
+        if self.task != 0 {
+            if send0(self.task,sel("isRunning")) != 0 then send0(self.task,sel("terminate"))
+            send0(self.task,sel("release"))
+            self.task = 0
+        }
+        if self.player != 0 {
+            send0(self.player,sel("stop"))
+            send0(self.player,sel("release"))
+            self.player = 0
+        }
+        clearVoiceFile(self.path)
+        self.path = ""
+        self.curve = []
+        self.elapsed = 0.0
+        self.sample = .()
+        self.phase = .Silent
+    }
+
+    dtor .() { self.stop() }
+
+    func !.start(text: String, voice: String, speed: Int): Bool {
+        self.stop()
+        if text == "" || stringLength(text) > 1600 || stringLength(voice) > 120 then return false
+        fin folder = send0(send0(cls("NSFileManager"),sel("defaultManager")),sel("temporaryDirectory"))
+        fin uuid = nsStringText(send0(send0(cls("NSUUID"),sel("UUID")),sel("UUIDString")))
+        if folder == 0 || uuid == "" then return false
+        self.path = nsStringText(send0(send1(folder,sel("URLByAppendingPathComponent:"),nsString("azora-voice-${uuid}.wav")),sel("path")))
+        if self.path == "" then return false
+        fin args = send0(cls("NSMutableArray"),sel("array"))
+        fin rate = if speed < 80 then 80 else if speed > 320 then 320 else speed
+        if voice != "" {
+            send1(args,sel("addObject:"),nsString("-v"))
+            send1(args,sel("addObject:"),nsString(voice))
+        }
+        for word in ["-r","${rate}","-o",self.path,"--file-format=WAVE","--data-format=LEI16@22050","--",text] {
+            send1(args,sel("addObject:"),nsString(word))
+        }
+        self.task = newObject("NSTask")
+        send1(self.task,sel("setLaunchPath:"),nsString("/usr/bin/say"))
+        send1(self.task,sel("setArguments:"),args)
+        if send1(self.task,sel("launchAndReturnError:"),0) == 0 {
+            self.stop()
+            self.phase = .Failed
+            return false
+        }
+        self.phase = .Rendering
+        return true
+    }
+
+    func !.tick(dt: Double) {
+        if self.phase == .Rendering {
+            self.elapsed += dt
+            if send0(self.task,sel("isRunning")) != 0 {
+                if self.elapsed > 45.0 {
+                    self.stop()
+                    self.phase = .Failed
+                }
+                return
+            }
+            fin status = send0(self.task,sel("terminationStatus"))
+            send0(self.task,sel("release"))
+            self.task = 0
+            var wave = readFile(self.path)
+            defer { wave.release() }
+            clearVoiceFile(self.path)
+            self.path = ""
+            self.phase = .Failed
+            if status != 0 || !wave.ok() then return
+            self.curve = voiceEnvelope(wave)
+            if self.curve.size == 0 then return
+            fin data = send2(cls("NSData"),sel("dataWithBytes:length:"),wave.data,wave.size as Long)
+            self.player = send2(send0(cls("AVAudioPlayer"),sel("alloc")),sel("initWithData:error:"),data,0)
+            if self.player == 0 || send0(self.player,sel("play")) == 0 {
+                self.stop()
+                self.phase = .Failed
+                return
+            }
+            self.phase = .Playing
+            self.elapsed = 0.0
+        }
+        if self.phase != .Playing then return
+        if send0(self.player,sel("isPlaying")) == 0 {
+            self.stop()
+            self.phase = .Finished
+            return
+        }
+        self.elapsed = azSendD0(self.player,sel("currentTime"))
+        fin index = (self.elapsed*100.0) as Int
+        fin at = if index < 0 then 0 else if index >= self.curve.size then self.curve.size-1 else index
+        fin goal = self.curve[at].&
+        fin mix = 1.0-exp(-dt*(if goal.open > self.sample.open then 50.0 else 27.0))
+        self.sample.open += (goal.open-self.sample.open)*mix
+        self.sample.round += (goal.round-self.sample.round)*mix
+        self.sample.wide += (goal.wide-self.sample.wide)*mix
+    }
+}

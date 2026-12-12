@@ -1,0 +1,73 @@
+module engine.lifeforge.speech
+
+import engine.core
+import engine.ecs
+import engine.scene
+import engine.render.skincontrols
+import engine.lifeforge.rig
+exposed import engine.audio.voice
+
+@Component
+@Inspectable(title: "Speech", category: "Animation", icon: "user")
+pack Speech derives Clone {
+    var text: String = ""
+    var voice: String = ""
+    @Range(min: 80.0, max: 320.0, step: 5.0)
+    var wordsPerMinute: Int = 166
+    var onStart: Bool = false
+}
+
+@Component
+pack Speaker {
+    var audio: VoicePlayback = .()
+}
+
+/** Resolve a rig root to the face, or speak from the entity itself. */
+func voiceSource(world: World!, actor: Entity): Entity {
+    if !world.isAlive(actor) then return ::invalid
+    if storageHas<Portrait>(ensureStorage(world),actor) then return actor
+    fin rig = rigOwner(world,actor)
+    if rig.isValid {
+        let heads = ensureStorage<Portrait>(world)
+        for i: Int in 0..<storageLength<Portrait>(heads) {
+            fin node = storageEntityAt<Portrait>(heads,i)
+            if rigOwner(world,node) == rig then return node
+        }
+        return rig
+    }
+    return actor
+}
+
+func stopSpeaking(world: World!, actor: Entity) {
+    fin node = voiceSource(world,actor)
+    if !node.isValid then return
+    storageRemove<Speaker>(ensureStorage(world),node)
+    storageRemove<SpeechPose>(ensureStorage(world),node)
+}
+
+func speak(world: World!, actor: Entity, text: String, voice: String = "", wordsPerMinute: Int = 166): Bool {
+    fin node = voiceSource(world,actor)
+    if !node.isValid then return false
+    stopSpeaking(world,node)
+    let speakers = ensureStorage<Speaker>(world)
+    storageInsert<Speaker>(speakers,node,.())
+    return speakers.values[storageIndexOf<Speaker>(speakers,node)].audio.start(text,voice,wordsPerMinute)
+}
+
+@System(phase: .Startup)
+func startSpeech(world: World!, lines: @query [Speech&]) {
+    lines.unpack { actor, line ->
+        if line.onStart && line.text != "" then speak(world,actor,line.text,line.voice,line.wordsPerMinute)
+    }
+}
+
+@System(phase: .PostUpdate, editor: true, editorWhilePaused: true)
+func advanceSpeech(world: World!, time: Time&, voices: @query [Speaker!]) {
+    voices.unpack { node, speaker ->
+        speaker.audio.tick(if time.deltaSecs <= 0.0 then 1.0/60.0 else time.deltaSecs)
+        if speaker.audio.phase == .Playing {
+            fin sample = speaker.audio.sample.&
+            storageInsert<SpeechPose>(ensureStorage(world),node,.(sample.open,sample.round,sample.wide))
+        } else storageRemove<SpeechPose>(ensureStorage(world),node)
+    }
+}

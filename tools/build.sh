@@ -204,6 +204,18 @@ if [ "$ACTION" != "check" ]; then
     trap '[ -z "$SHADER_JOB" ] || wait "$SHADER_JOB" 2>/dev/null || true' EXIT
 fi
 
+# Workspace packages can provide a static library next to the FFI runtime.
+# Installed bundles already carry it. Include it in the executable fingerprint.
+VOICE_STAMP=""
+if [[ "$NATIVE_FLAGS" == *"-lazora_voice"* && "$ACTION" != "check" ]]; then
+    VOICE_LIB="$LIB_DIR/native/macos/libazora_voice.a"
+    if [ -f "$LIB_DIR/runtime/voice/build.sh" ]; then
+        bash "$LIB_DIR/runtime/voice/build.sh" "$LIB_DIR/runtime/build"
+        VOICE_LIB="$LIB_DIR/runtime/build/libazora_voice.a"
+    fi
+    VOICE_STAMP="$(stat -f '%m %z' "$VOICE_LIB")"
+fi
+
 # ── Up to date? ──────────────────────────────────────────────────────────
 # The executable follows from the staged sources, the standard library the
 # compiler reads, the compiler itself and the link's settings. When none of
@@ -213,7 +225,7 @@ fi
 # -L: the installed `azora` is a link, and a reinstall changes what it points at.
 COMPILER_IDENTITY="$AZORA_COMPILER_BIN $(stat -L -f '%m %z' "$AZORA_COMPILER_BIN" 2>/dev/null || true)"
 FINGERPRINT="$("$PYTHON_BIN" - "$SRC_DIR" "${AZORA_STDLIB:-}" "$COMPILER_IDENTITY" "$CLANG_BIN" \
-    "${AZORA_OPTIMIZE:--O2}" "$NATIVE_FLAGS" "$ACTION" "$PARTS" "interface=$INTERFACE" <<'PYTHON'
+    "${AZORA_OPTIMIZE:--O2}" "$NATIVE_FLAGS" "$ACTION" "$PARTS" "interface=$INTERFACE" "voice=$VOICE_STAMP" <<'PYTHON'
 import hashlib
 import os
 import sys

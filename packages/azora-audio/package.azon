@@ -12,4 +12,5 @@ dependencies: {
 }
 native: {
     frameworks: [ "AVFoundation" ]
+    libs: [ "azora_voice" ]
 }

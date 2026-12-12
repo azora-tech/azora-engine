@@ -74,6 +74,7 @@ rm -rf "$DIST"
 mkdir -p "$DIST/packages" "$DIST/native/macos" "$DIST/tools/azorac" \
          "$DIST/runtime/include" "$DIST/templates" "$DIST/materials"
 
+cp "$ROOT_DIR/runtime/voice/FLITE-LICENSE.txt" "$DIST/"
 cp "$ROOT_DIR/library.json" "$DIST/"
 # The engine ships as a workspace of packages (crates) resolved by azpm.
 cp "$ROOT_DIR/workspace.azon" "$DIST/"
@@ -87,9 +88,9 @@ cp "$ROOT_DIR/tools/import-standard-materials.sh" "$DIST/tools/"
 find "$DIST/templates" -name .azora-build -type d -prune -exec rm -rf {} +
 
 case "$(uname -s)" in
-    Darwin) cp "$ROOT_DIR/runtime/build/libazora_runtime.dylib" "$DIST/native/macos/" ;;
+    Darwin) cp "$ROOT_DIR/runtime/build/libazora_runtime.dylib" "$ROOT_DIR/runtime/build/libazora_voice.a" "$DIST/native/macos/" ;;
     *)      mkdir -p "$DIST/native/linux"
-            cp "$ROOT_DIR/runtime/build/libazora_runtime.so" "$DIST/native/linux/" ;;
+            cp "$ROOT_DIR/runtime/build/libazora_runtime.so" "$ROOT_DIR/runtime/build/libazora_voice.a" "$DIST/native/linux/" ;;
 esac
 echo "  ✓ bundle assembled"
 

@@ -161,17 +161,21 @@ func simulateSecondary(world: World!, seconds: Double, delta: Double, breezeRig:
         let state: FlexState! = states.values[storageIndexOf<FlexState>(states,node)]
         fin step = pos.subtract(state.previous)
         state.previous = pos.clone()
+        var acceleration = vec3Zero()
         if step.length > realMaxOf(0.5,delta*16.0) || delta > 0.25 {
             state.speed = .(0.0,0.0,0.0)
             state.bend = .()
             state.tip = .()
         } else {
             fin velocity = step.scale(1.0/realMaxOf(0.001,delta))
-            state.speed = state.speed.add(velocity.subtract(state.speed).scale(1.0-exp(-delta*28.0)))
+            fin dv = velocity.subtract(state.speed).scale(1.0-exp(-delta*28.0))
+            state.speed = state.speed.add(dv)
+            acceleration = limitTravel(dv.scale(1.0/realMaxOf(0.001,delta)),65.0)
         }
         var wind = field.at(pos)
         if breezeRig.isValid && rigOwner(world,node) == breezeRig then wind.x += 6.0+1.6*sin(seconds*3.0)
-        fin air = wind.scale(realClampTo(settings.windResponse,0.0,2.0)).subtract(state.speed.scale(realClampTo(settings.inertia,0.0,2.0)))
+        fin air = wind.scale(realClampTo(settings.windResponse,0.0,2.0))
+            .subtract(state.speed.add(acceleration.scale(0.065)).scale(realClampTo(settings.inertia,0.0,2.0)))
         fin x = Vec3(model.m00,model.m10,model.m20).normalized catch vec3Zero()
         fin y = Vec3(model.m01,model.m11,model.m21).normalized catch vec3Zero()
         fin z = Vec3(model.m02,model.m12,model.m22).normalized catch vec3Zero()

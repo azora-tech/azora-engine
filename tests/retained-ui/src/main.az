@@ -28,6 +28,7 @@ import engine.core
 import engine.ecs
 import engine.ui.node
 import engine.ui.compose
+import engine.ui.systems
 
 func main() {
     var world: World = .()

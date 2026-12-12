@@ -32,19 +32,21 @@ import engine.platform
 import engine.ui
 
 func main() {
-    var app = appInit("__AZORA_PROJECT_NAME__", 900, 620)
+    fin project = "__AZORA_PROJECT_NAME__"
+    fin title = if project == "__AZORA_"+"PROJECT_NAME__" then "Azora" else project
+    var app = appInit(title, 900, 620)
     if !app.ok then return
     app.setClearColor(0.11, 0.12, 0.14)
 
     var pulse: Double = 0.0
     var clicks = 0
-    var message = "Welcome to __AZORA_PROJECT_NAME__"
+    var message = "Welcome to ${title}"
 
     while app.frame() {
         fin w = app.width() as Double
         fin h = app.height() as Double
 
-        app.uiTitle("__AZORA_PROJECT_NAME__", 72.0, 28.0)
+        app.uiTitle(title, 72.0, 28.0)
 
         fin msgWidth = app.uiTextWidth(message, 16.0)
         app.uiText(message, (w - msgWidth) * 0.5, 132.0, 16.0)

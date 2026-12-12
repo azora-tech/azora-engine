@@ -5,15 +5,23 @@ import engine.ecs
 import engine.scene
 import engine.render.skincontrols
 import engine.lifeforge.rig
+import engine.audio.output
 exposed import engine.audio.voice
+
+@SceneEnum
+enum SpeechVoice: Int { AmericanFemale(0) AmericanMale(1) ScottishMale(2) }
 
 @Component
 @Inspectable(title: "Speech", category: "Animation", icon: "user")
 pack Speech derives Clone {
     var text: String = ""
-    var voice: String = ""
+    var voice: SpeechVoice = .AmericanFemale
     @Range(min: 80.0, max: 320.0, step: 5.0)
     var wordsPerMinute: Int = 166
+    @Range(min: 0.6, max: 1.6, step: 0.05)
+    var pitch: Double = 1.0
+    @Range(min: 0.0, max: 2.0, step: 0.05)
+    var volume: Double = 1.0
     var onStart: Bool = false
 }
 
@@ -45,29 +53,56 @@ func stopSpeaking(world: World!, actor: Entity) {
     storageRemove<SpeechPose>(ensureStorage(world),node)
 }
 
-func speak(world: World!, actor: Entity, text: String, voice: String = "", wordsPerMinute: Int = 166): Bool {
+/** A new script line inherits the actor's inspector settings. Overrides affect
+ * only the current utterance, leaving the scene and subsequent lines intact. */
+func speak(world: World!, actor: Entity, text: String, voice: SpeechVoice? = null,
+    wordsPerMinute: Int? = null, pitch: Double? = null, volume: Double? = null): Bool {
     fin node = voiceSource(world,actor)
     if !node.isValid then return false
+    fin settings = storageGetOrDefault<Speech>(ensureStorage(world),node,.())
+    fin preset = voice ?? settings.voice
     stopSpeaking(world,node)
     let speakers = ensureStorage<Speaker>(world)
     storageInsert<Speaker>(speakers,node,.())
-    return speakers.values[storageIndexOf<Speaker>(speakers,node)].audio.start(text,voice,wordsPerMinute)
+    if speakers.values[storageIndexOf<Speaker>(speakers,node)].audio.start(text,preset.value,
+        wordsPerMinute ?? settings.wordsPerMinute,pitch ?? settings.pitch,volume ?? settings.volume) then return true
+    storageRemove<Speaker>(speakers,node)
+    return false
 }
+
+func speakLine(world: World!, actor: Entity, line: Speech&): Bool =
+    speak(world,actor,line.text,line.voice,line.wordsPerMinute,line.pitch,line.volume)
 
 @System(phase: .Startup)
 func startSpeech(world: World!, lines: @query [Speech&]) {
     lines.unpack { actor, line ->
-        if line.onStart && line.text != "" then speak(world,actor,line.text,line.voice,line.wordsPerMinute)
+        if line.onStart && line.text != "" then speakLine(world,actor,line)
     }
 }
 
 @System(phase: .PostUpdate, editor: true, editorWhilePaused: true)
-func advanceSpeech(world: World!, time: Time&, voices: @query [Speaker!]) {
+func advanceSpeech(world: World!, audio: AudioOutput!, voices: @query [Speaker!]) {
     voices.unpack { node, speaker ->
-        speaker.audio.tick(if time.deltaSecs <= 0.0 then 1.0/60.0 else time.deltaSecs)
+        speaker.audio.poll()
+        if speaker.audio.phase == .Playing && audio.rate > 0 {
+            fin played = audio.playedFrames()
+            fin ahead = if played < 0 then audio.scheduled else if audio.scheduled > played then audio.scheduled-played else 0
+            fin heard: Long = if speaker.audio.mixed > ahead then speaker.audio.mixed-ahead else 0
+            speaker.audio.articulate((heard as Double)/(audio.rate as Double))
+        }
         if speaker.audio.phase == .Playing {
             fin sample = speaker.audio.sample.&
             storageInsert<SpeechPose>(ensureStorage(world),node,.(sample.open,sample.round,sample.wide))
         } else storageRemove<SpeechPose>(ensureStorage(world),node)
     }
+}
+
+func mixSpeech(world: World!, audio: AudioOutput!) {
+    let voices = ensureStorage<Speaker>(world)
+    for i: Int in 0..<storageLength<Speaker>(voices) then voices.values[i].audio.mixBlock(audio)
+}
+
+@System(phase: .Audio)
+func renderSpeech(world: World!, audio: AudioOutput!, time: Time&) {
+    if time.deltaSecs > 0.0 then mixSpeech(world,audio)
 }

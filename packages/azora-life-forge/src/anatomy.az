@@ -239,6 +239,19 @@ func portraitHead(world: World!, head: Entity, look: Anatomy&, asset: LifeSkin&)
             faceKey(world,control,71,peak*0.32)
         }
         faceKey(world,control,90,0.0)
+        // Keep spontaneous blinks and eye movements in both locomotion clips.
+        if channel == .BlinkLeft || channel == .BlinkRight || channel == .LookX || channel == .LookY {
+            var track = storageGet<RigTrack>(ensureStorage(world),control).clone()
+            fin idle = readKeys(track.keys)
+            for clip: Int in 1..<3 {
+                for key in idle {
+                    var eye = key.pose.clone()
+                    if channel == .LookX || channel == .LookY then eye.translation.y *= 0.38
+                    writeKey(track,clip,key.frame,eye)
+                }
+            }
+            storageInsert<RigTrack>(ensureStorage(world),control,take track)
+        }
     }
 }
 
@@ -300,9 +313,11 @@ func fitGarment(world: World!, part: Entity, slot: GarmentSlot, look: Anatomy&) 
     dressPart(world,part,layer,look.outfit,look.fabric)
 }
 
+enum GaitJoint { Spine Head Arm Elbow Hip Knee Ankle }
+
 /** Generate one 90-frame take containing three walking or five running
  * strides. Keys stay editable, including knee flexion and toe clearance. */
-func strideTrack(world: World!, node: Entity, role: String, phase: Double) {
+func strideTrack(world: World!, node: Entity, role: GaitJoint, phase: Double) {
     var track = storageGetOrDefault<RigTrack>(ensureStorage(world),node,.())
     fin rest = storageGet<Transform>(ensureStorage(world),node)
     for clip: Int in 1..<3 {
@@ -315,17 +330,17 @@ func strideTrack(world: World!, node: Entity, role: String, phase: Double) {
             fin lift = realMaxOf(0.0,phase*sin(a))
             var pose = rest.clone()
             when role {
-                "spine" -> {
+                .Spine -> {
                     pose.translation.y += (if run then 0.045 else 0.018)*(0.5-0.5*cos(2.0*a))
                     pose.translation.x += (if run then 0.012 else 0.019)*sin(a)
                     pose.rotation = .(if run then 9.0 else 2.0,cos(a)*(if run then 8.0 else 4.0),sin(a)*2.0)
                 }
-                "head" -> pose.rotation = .(if run then -7.0+1.6*sin(2.0*a) else -1.5,-cos(a)*3.2,-sin(a)*1.5)
-                "arm" -> pose.rotation.x = swing*(if run then 36.0 else 19.0)
-                "elbow" -> pose.rotation.x = if run then -76.0-12.0*swing else -16.0-7.0*swing
-                "hip" -> pose.rotation.x = swing*(if run then 43.0 else 24.0)-(if run then 24.0 else 8.0)
-                "knee" -> pose.rotation.x = (if run then 16.0 else 7.0)+lift*(if run then 79.0 else 38.0)
-                else -> pose.rotation.x = -swing*13.0-lift*18.0
+                .Head -> pose.rotation = .(if run then -7.0+1.6*sin(2.0*a) else -1.5,-cos(a)*3.2,-sin(a)*1.5)
+                .Arm -> pose.rotation.x = swing*(if run then 36.0 else 19.0)
+                .Elbow -> pose.rotation.x = if run then -76.0-12.0*swing else -16.0-7.0*swing
+                .Hip -> pose.rotation.x = swing*(if run then 43.0 else 24.0)-(if run then 24.0 else 8.0)
+                .Knee -> pose.rotation.x = (if run then 16.0 else 7.0)+lift*(if run then 79.0 else 38.0)
+                .Ankle -> pose.rotation.x = -swing*13.0-lift*18.0
             }
             // Appending in time order avoids reparsing the whole clip at every sample.
             fin frame = (k*90+samples/2)/samples
@@ -389,8 +404,8 @@ func buildLife(world: World!, at: Vec3&, look: Anatomy&, portrait: LifeSkin& = .
             lifeKey(world,eye,51,.(0.0,0.0,0.0))
         }
     }
-    strideTrack(world,spine,"spine",1.0)
-    strideTrack(world,head,"head",1.0)
+    strideTrack(world,spine,.Spine,1.0)
+    strideTrack(world,head,.Head,1.0)
     fin pairs = if look.pairs < 0 then 0 else if look.pairs > 12 then 12 else look.pairs
     for pair: Int in 0..<pairs {
         for side: Int in 0..<2 {
@@ -425,9 +440,9 @@ func buildLife(world: World!, at: Vec3&, look: Anatomy&, portrait: LifeSkin& = .
                 }
             }
             fin phase = sign*(if pair % 2 == 0 then 1.0 else -1.0)
-            strideTrack(world,joint,if arm then "arm" else "hip",phase)
-            strideTrack(world,bend,if arm then "elbow" else "knee",phase)
-            if !arm then strideTrack(world,end,"ankle",phase)
+            strideTrack(world,joint,if arm then GaitJoint.Arm else GaitJoint.Hip,phase)
+            strideTrack(world,bend,if arm then GaitJoint.Elbow else GaitJoint.Knee,phase)
+            if !arm then strideTrack(world,end,.Ankle,phase)
         }
     }
     var parent = spine

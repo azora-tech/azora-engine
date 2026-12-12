@@ -14,7 +14,7 @@
 # limitations under the License.
 
 #
-# Builds the Azora Engine FFI plumbing library (libazora_runtime.dylib / .so).
+# Builds the Azora Engine FFI shim and the separately linked speech archive.
 #
 # This library contains no platform logic — the platform layer (Cocoa window,
 # Metal renderer, CoreText) is written in the Azora language (engine/*.az).
@@ -31,6 +31,8 @@ if [ -x /usr/bin/clang ]; then
 else
     CC="${AZORA_CLANG:-${CC:-clang}}"
 fi
+
+bash "$SCRIPT_DIR/voice/build.sh" "$OUT_DIR"
 
 case "$OS" in
     Darwin)

@@ -12,7 +12,10 @@ import engine.scene.io
 import engine.vehicles
 import engine.vehicles.workshop
 import engine.lifeforge
+import engine.render
 import engine.render.geometry
+import engine.audio.output
+import engine.audio.dsp
 import engine.weather.wind
 import engine.physics.core
 
@@ -131,32 +134,59 @@ func testLimbIK() {
     assert !solveLimb(upper,hinge,.(),goal,pole) panic "degenerate limb"
 }
 
+bridge .C {
+    func usleep(microseconds: Int): Int
+}
+
+func renderTestLine(voice: Int, speed: Int, pitch: Double, gain: Double): Int {
+    var sound: VoicePlayback = .()
+    assert sound.start("Hello, welcome to Azora!",voice,speed,pitch,gain) panic "voice start"
+    var tries = 0
+    while sound.phase == .Rendering && tries < 6000 {
+        sound.poll()
+        usleep(1000)
+        tries++
+    }
+    assert sound.phase == .Playing && sound.rate > 0 && sound.frames > 4000 panic "engine synthesis"
+    assert sound.curve.size > 5 && sound.curve[0].target.open == 0.0 panic "timed phones"
+    var output: AudioOutput = .(mix: sampleBuffer(9600),frames: 4800)
+    defer { azFree(output.mix) }
+    var top: Double = 0.0
+    var jaw: Double = 0.0
+    fin size = sound.frames
+    for block: Int in 0..<90 {
+        for j: Int in 0..<9600 then setSample(output.mix,j,0.0)
+        sound.mixBlock(output)
+        top = realMaxOf(top,peak(output.mix,9600))
+        sound.articulate((block as Double)*0.1)
+        jaw = realMaxOf(jaw,sound.sample.open)
+        if sound.phase == .Finished then break
+    }
+    assert sound.phase == .Finished && sound.sample.open == 0.0 && jaw > 0.05 panic "speech lifecycle"
+    assert (gain == 0.0 && top == 0.0) || (gain > 0.0 && top > 0.01) panic "engine mixer gain"
+    return size
+}
+
 func testVoice() {
-    // Mono 8 kHz, 20 ms of silence, 20 ms of a voiced tone, 20 ms of silence.
-    var audio = Blob(azAlloc(1004),1004)
-    defer { audio.release() }
-    for i: Int in 0..<1004 then azPoke8(audio.data,i as Long,0)
-    fin header = "RIFF    WAVEfmt "
-    for i: Int in 0..<16 then azPoke8(audio.data,i as Long,charAt(header,i) as Int)
-    azPoke8(audio.data,16,16)
-    azPoke8(audio.data,20,1)
-    azPoke8(audio.data,22,1)
-    azPoke8(audio.data,24,64)
-    azPoke8(audio.data,25,31)
-    azPoke8(audio.data,34,16)
-    for i: Int in 0..<4 then azPoke8(audio.data,(36+i) as Long,charAt("data",i) as Int)
-    azPoke8(audio.data,40,192)
-    azPoke8(audio.data,41,3)
-    for i: Int in 160..<320 then azPoke8(audio.data,(45+i*2) as Long,if i%40 < 20 then 35 else 221)
-    fin curve = voiceEnvelope(audio)
-    assert curve.size == 6 && curve[0].open == 0.0 && curve[5].open == 0.0 panic "speech silence"
-    assert curve[2].open > 0.1 && curve[2].round > 0.0 panic "speech energy"
-    audio.size = 999
-    assert voiceEnvelope(audio).size == 0 panic "truncated speech"
+    assert voiceTarget("m").open == 0.0 && voiceTarget("p").open == 0.0 panic "closed lips"
+    assert voiceTarget("uw").round > 0.5 && voiceTarget("iy").wide > 0.25 panic "vowel shapes"
+    fin slow = renderTestLine(0,120,1.0,0.8)
+    fin fast = renderTestLine(0,230,1.1,1.0)
+    assert slow > fast panic "voice speed"
+    renderTestLine(1,166,0.85,0.7)
+    renderTestLine(2,166,1.15,0.0)
     var world: World = .()
     fin root = buildLife(world,.(0.0,0.0,0.0),.(),.("custom.azskin","custom.png"))
     fin face = voiceSource(world,root)
     assert face == storageEntityAt<Portrait>(ensureStorage(world),0) panic "voice routing"
+    storageInsert<Speech>(ensureStorage(world),face,.(voice: .AmericanMale,pitch: 0.84,volume: 0.42))
+    assert speak(world,root,"Inherit the actor settings.") panic "script dialogue"
+    assert storageGet<Speaker>(ensureStorage(world),face).audio.volume == 0.42 panic "inherit gain"
+    assert speak(world,root,"Second line.",volume: 0.7) panic "replace line"
+    fin gain = storageGet<Speaker>(ensureStorage(world),face).audio.volume
+    assert absValue(gain-0.7) < 0.00001 panic "override gain ${gain}"
+    stopSpeaking(world,root)
+    assert !storageHas<Speaker>(ensureStorage(world),face) panic "release pending voice"
     fin before = writeScene(world)
     storageInsert<SpeechPose>(ensureStorage(world),face,.(0.3,0.1,0.15))
     fin buffer = azAlloc(96)
@@ -213,7 +243,16 @@ func testDynamics() {
     assert !storageHas<HairPose>(ensureStorage(world),head) && !storageHas<InstanceGeometry>(ensureStorage(world),shirt) panic "cleanup"
 }
 
+func testQueuedMesh() {
+    var queue = renderQueueInit()
+    var mesh: Mesh = .(1,36)
+    queue.add(mesh,transformDefault(),materialColor(colorRgb(0.0,0.0,0.0)))
+    mesh.count = 0
+    assert queue.items[0].mesh.count == 36 panic "queue borrowed a temporary descriptor"
+}
+
 func main() {
+    testQueuedMesh()
     testVoice()
     testDynamics()
     testPortrait()

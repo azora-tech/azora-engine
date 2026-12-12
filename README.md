@@ -34,10 +34,12 @@ re-exports them all, so a game just writes `import engine`.
 
 There is **no platform logic in native code**: windows, event pumping, Metal
 device/pipelines/draw calls and CoreText text rasterization are Azora source
-(`bridge C` + `objc_msgSend`). The only C file (`runtime/src/ffi/az_ffi.c`)
+(`bridge C` + `objc_msgSend`). The FFI shim (`runtime/src/ffi/az_ffi.c`)
 exists because arm64 requires exact C function types for objc_msgSend
 signatures involving doubles or by-value structs. Vulkan (a plain C API) will
 bind the same way for Windows/Linux.
+
+English speech synthesis uses [Flite 2.2](runtime/voice/README.md), built offline as a separate static library. The adapter returns PCM and phoneme data. The Azora audio mixer controls playback and Life Forge maps those phonemes to mouth shapes.
 
 ## Layout
 
@@ -52,7 +54,7 @@ bind the same way for Windows/Linux.
 | `packages/azora-{ui,input,audio,physics,ecs,jobs}/` | UI/text, input, audio, physics, ECS, jobs |
 | `packages/azora-{objc,math,shaders,core}/` | objc FFI, math, shader sources, ECS/decorator core |
 | `packages/<pkg>/package.azon` | Per-package manifest: dependencies + native frameworks   |
-| `runtime/`                 | FFI plumbing shim (`src/ffi/az_ffi.c`)                       |
+| `runtime/`                 | FFI plumbing shim and the offline speech library                       |
 | `templates/*`              | Project templates (app, game, tetris, runner, …)            |
 | `tools/azpm.py`            | Package resolver: reads `.azon`, computes the dep closure + link set |
 | `tools/azon.py`            | AZON (Azora Object Notation) reader used by azpm            |

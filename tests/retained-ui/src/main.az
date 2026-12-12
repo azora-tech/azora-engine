@@ -67,5 +67,7 @@ func main() {
     // stays - which is what lets a description run once and outlive its frame.
     pass.begin()
     fin removedD = pass.commit()
+    assert pass.childCount(pass.root) == 1 && pass.childAt(pass.root,0) == rootC panic "silent frame lost roots"
+    assert pass.childCount(rootC) == 1 && pass.childAt(rootC,0) == oneC panic "silent frame lost child"
     println("silent removed=${removedD} nodes=${pass.nodeCount()}")
 }

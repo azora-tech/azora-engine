@@ -307,7 +307,12 @@ impl Composition {
      * disposal runs user code, which it does not yet (§10.3).
      */
     func Composition!.commit(): Int {
-        if !self.composed then return 0
+        if !self.composed {
+            // A reactive owner may skip its description. begin() reset the
+            // write cursor, but rendering and hit testing still need the roots.
+            self.rootCursor = self.rootChildren.size
+            return 0
+        }
         // Everything this owner holds that the pass did not claim, gathered
         // once: removal compacts the storages, so they are not walked while
         // it happens.

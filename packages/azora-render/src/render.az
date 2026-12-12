@@ -60,7 +60,8 @@ pack Transform3d {
 }
 
 pack RenderItem {
-    var mesh: Mesh&
+    // Snapshot the descriptor. Queue entries outlive borrowed ECS rows and temporaries.
+    var mesh: Mesh
     var transform: Transform3d
     var material: Material
 }
@@ -145,7 +146,7 @@ impl Transform3d {
 
 impl RenderQueue {
     func !.add(mesh: Mesh&, transform: Transform3d, material: Material) {
-        fin item: RenderItem = .(mesh, take transform, take material)
+        fin item: RenderItem = .(.(mesh.buffer,mesh.count), take transform, take material)
         if self.itemCount < self.items.size then self.items[self.itemCount] = take item else self.items.add(take item)
         self.itemCount++
     }

@@ -19,9 +19,10 @@ def decode(words):
 def cook(path, samplers):
     binary = path.read_bytes()
     words = list(struct.unpack(f"<{len(binary)//4}I", binary))
-    if words[0] != 0x07230203 or words[1] > 0x10500:
-        raise ValueError(f"{path}: expected Vulkan 1.2 SPIR-V")
+    if words[0] != 0x07230203 or words[1] != 0x10000:
+        raise ValueError(f"{path}: expected portable SPIR-V 1.0")
     sets, bindings, names, pointers, images, variables = {}, {}, {}, {}, {}, {}
+    storage_blocks = set()
     at = 5
     while at < len(words):
         count, op = divmod(words[at], 65536)
@@ -33,6 +34,8 @@ def cook(path, samplers):
             entry = decode(args[2:])
         elif op == 5:  # OpName
             names[args[0]] = decode(args[1:])
+        elif op == 71 and args[1] == 3:  # OpDecorate BufferBlock (SPIR-V 1.0)
+            storage_blocks.add(args[0])
         elif op == 71 and args[1] in (33, 34):  # OpDecorate Binding / DescriptorSet
             (bindings if args[1] == 33 else sets)[args[0]] = at + 3
         elif op == 25:  # OpTypeImage, Sampled operand
@@ -48,7 +51,7 @@ def cook(path, samplers):
         pointer, storage = variables[identifier]
         flags = 0
         if namespace == 0:
-            kind = {2: 6, 12: 7}[storage]  # VkDescriptorType, uniform or storage buffer
+            kind = 7 if pointers[pointer] in storage_blocks else {2: 6, 12: 7}[storage]
         elif namespace == 1:
             kind = {1: 2, 2: 3}[images[pointers[pointer]]]  # sampled or storage image
         elif namespace == 2:

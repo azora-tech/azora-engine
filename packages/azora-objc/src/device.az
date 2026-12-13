@@ -35,6 +35,13 @@ func gfxDepthAttachment(handle: Long): Long = send0(handle, sel("depthAttachment
 func gfxDepthState(handle: Long, descriptor: Long): Long = send1(handle, sel("newDepthStencilStateWithDescriptor:"), descriptor)
 func gfxDepthStencilDescriptor(): Long = newObject("MTLDepthStencilDescriptor")
 func gfxDispatch(handle: Long, groups: Long, threads: Long): Long = send2(handle, sel("dispatchThreadgroups:threadsPerThreadgroup:"), groups, threads)
+func gfxDrawQuad(handle: Long, data: Long, sampler: Long, texture: Long): Long {
+    gfxSetVertexBytes(handle, data, 224, 0)
+    gfxSetFragmentSamplerState(handle, sampler, 0)
+    if texture != 0 then gfxSetFragmentTexture(handle, texture, 0)
+    return gfxDraw(handle, 3, 0, 6)
+}
+func gfxDrawMesh(handle: Long, mesh: Long, vertices: Long, uniforms: Long): Long = gfxDraw(handle, 3, 0, vertices)
 func gfxDraw(handle: Long, primitive: Long, start: Long, count: Long): Long = send3(handle, sel("drawPrimitives:vertexStart:vertexCount:"), primitive, start, count)
 func gfxDrawIndexed(handle: Long, primitive: Long, count: Long, indexType: Long, indices: Long, offset: Long): Long = send5(handle, sel("drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:"), primitive, count, indexType, indices, offset)
 func gfxDrawInstanced(handle: Long, primitive: Long, start: Long, count: Long, instances: Long): Long = send4(handle, sel("drawPrimitives:vertexStart:vertexCount:instanceCount:"), primitive, start, count, instances)

@@ -589,6 +589,10 @@ impl App {
     /// True on the initial down edge, even if the key was released in the same frame.
     func &.keyJustPressed(key: KeyCode): Bool = (azPeek8(self.inp.state, 2048 + key.value as Long) & 1) != 0
 
+    func &.touchAxisX(x: Double, y: Double, width: Double, height: Double, travel: Double): Double = 0.0
+    func &.hasTouch(): Bool = false
+    func &.touchIn(x: Double, y: Double, width: Double, height: Double, edge: Bool = false): Bool = false
+
     /// Mouse position in window points, origin top-left.
     func &.mouseX(): Double {
         if self.embed.link.region != 0 then return azPeekF64(self.embed.link.region, embedAtMouseX)

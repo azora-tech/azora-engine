@@ -322,7 +322,7 @@ react func drawGameScene(frame: Game!, plan: SystemPlan&, meshes: PrimitiveMeshe
     fin emitting = storageLength<ParticleEmitter>(ensureStorage(frame.world)) > 0
     fin skyOwner = atmosphereEntity(frame.world)
     fin physicalSky = frame.world.isAlive(skyOwner)
-    if physicalSky && !frame.atmosphereTried {
+    if physicalSky && !gpu.mobilePerformance && !frame.atmosphereTried {
         frame.atmosphere = makeAetherRenderer(gpu.device)
         frame.atmosphereTried = true
     }
@@ -332,7 +332,9 @@ react func drawGameScene(frame: Game!, plan: SystemPlan&, meshes: PrimitiveMeshe
         publishSceneEnvironment(frame.world, .())
     }
     frame.atmosphereActive = physicalSky
-    gpu.offscreenScene = frame.stages.volumes || frame.stages.transparent || emitting || (physicalSky && frame.atmosphere.ready)
+    // A registered underwater renderer has no inputs in a world without water.
+    fin volumes = frame.stages.volumes || storageLength<Ocean>(ensureStorage(frame.world)) > 0
+    gpu.offscreenScene = volumes || frame.stages.transparent || emitting || (physicalSky && frame.atmosphere.ready)
     gpu.skyClaimed = false
     fin viewProj = camera.viewProj(rect.aspect())
     frame.window.beginScenePass()
@@ -350,7 +352,16 @@ react func drawGameScene(frame: Game!, plan: SystemPlan&, meshes: PrimitiveMeshe
         }
         drawAtmosphereSky(frame.window.beginCustomSky(), gpu.depthOff, frame.atmosphere)
     }
-    if !gpu.skyClaimed {
+    if !gpu.skyClaimed && physicalSky && gpu.mobilePerformance {
+        // Keep the celestial clock, fog and scene lighting. Use the analytic sky
+        // in place of volume ray marching and a separate aerial composite.
+        fin settings = storageGet<AetherSky>(ensureStorage(frame.world), skyOwner)
+        fin at = celestialAt(settings, elapsed)
+        fin light = resourceNamed<SceneLight>(frame.world, "AtmosphereLight")
+        fin sky = SkySample(sun: at.sun.clone(), moon: at.moon.clone(), daylight: light.daylight)
+        frame.window.drawSkyView(0.0, 0.0, rect.width, rect.height, sky,
+            camera.forward(), camera.right(), camera.up(), tan(camera.fov * degreesToRadians * 0.5))
+    } else if !gpu.skyClaimed {
         fin skyEntity = sceneSkyLight(frame.world)
         if frame.world.isAlive(skyEntity) {
             fin environment = storageGet<SkyEnvironment>(storageOf(frame.world), skyEntity)
@@ -376,12 +387,12 @@ react func drawGameScene(frame: Game!, plan: SystemPlan&, meshes: PrimitiveMeshe
     dispatchGame(plan, .RenderOpaque, frame)
     gpu.mode = -1
     gpu.meshPipeline = 0
-    if (frame.stages.volumes || (physicalSky && frame.atmosphere.ready)) && gpu.scenePass.active {
+    if (volumes || (physicalSky && frame.atmosphere.ready)) && gpu.scenePass.active {
         frame.window.suspendScenePass()
         frame.view.encoder = 0
         frame.view.commands = gpu.cmd
         if physicalSky && frame.atmosphere.ready then drawAtmosphereAir(frame.view, frame.atmosphere)
-        if frame.stages.volumes then dispatchGame(plan, .RenderVolumes, frame)
+        if volumes then dispatchGame(plan, .RenderVolumes, frame)
     }
     frame.window.endView()
     if emitting && gpu.hasEncoder {
@@ -401,6 +412,7 @@ func customGameRenderStage(plan: SystemPlan&, phase: SystemPhase): Bool
 scope return for scheduled in plan.systems {
     if scheduled.phase == phase &&
         scheduled.enabled &&
+        scheduled.name != "renderUnderwater" &&
         scheduled.name != "simulateAetherPrecipitation" &&
         scheduled.name != "drawAetherPrecipitation" &&
         scheduled.name != "drawAetherBolts" then break true
@@ -452,7 +464,7 @@ scope {
         var view = frame.camera.clone()
         if frameSceneCamera(world, view) then frame.camera = take view
     }
-    frame.stages = RenderStages(customGameRenderStage(plan,.RenderSky),phaseHasSystems(plan,.RenderVolumes),
+    frame.stages = RenderStages(customGameRenderStage(plan,.RenderSky),customGameRenderStage(plan,.RenderVolumes),
         customGameRenderStage(plan,.RenderTransparent))
     frame.view.matrices = azAlloc(sceneViewMatrixBytes)
     defer { azFree(frame.view.matrices) }

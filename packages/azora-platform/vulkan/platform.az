@@ -17,6 +17,10 @@ bridge .C {
     func vkClock(): Double
     func vkWindowSize(axis: Int): Int
     func vkMouse(axis: Int): Double
+    func vkMobilePerformance(): Int
+    func vkHasTouch(): Int
+    func vkTouchAxisX(x: Double, y: Double, width: Double, height: Double, travel: Double): Double
+    func vkTouchIn(x: Double, y: Double, width: Double, height: Double, edge: Int): Int
     func vkFullscreen()
     func vkClipboard(): String
     func vkCopyText(text: String)
@@ -93,7 +97,7 @@ func appInit(title: String, width: Int, height: Int): App {
     fin chosenHeight = if across > 0 && leadingNumber(requested, across + 1) > 0 then leadingNumber(requested, across + 1) else height
     fin window = vkWindowOpen(title, chosenWidth, chosenHeight)
     if window == 0 then return appFailed()
-    var gpu = gpuInit(1.0)
+    var gpu = gpuInit(1.0, vkMobilePerformance() != 0)
     if !gpu.ok {
         vkWindowClose()
         return appFailed()
@@ -116,7 +120,9 @@ func appInit(title: String, width: Int, height: Int): App {
 func applyRenderPreferences(gpu: AzGpu!) {
     gpu.indirectLighting = envVar("AZORA_RENDER_LIGHTING") != "standard"
     gpu.virtualShadows = envVar("AZORA_RENDER_SHADOWS") != "computed"
-    gpu.upscale = envVar("AZORA_RENDER_UPSCALING") != "native"
+    fin scaling = envVar("AZORA_RENDER_UPSCALING")
+    gpu.upscale = if scaling == "" then !gpu.mobilePerformance else scaling != "native"
+    gpu.detailShadowsOnly = gpu.mobilePerformance && gpu.virtualShadows
     gpu.timing = envVar("AZORA_GPU_TIMING") == "1"
 }
 
@@ -216,6 +222,13 @@ impl App {
     func &.deltaTime(): Double = self.clk.delta
     func &.width(): Int = if self.gpu.depthW > 0 then self.gpu.depthW as Int else vkWindowSize(0) as Int
     func &.height(): Int = if self.gpu.depthH > 0 then self.gpu.depthH as Int else vkWindowSize(1) as Int
+    /** Signed horizontal axis for the oldest held finger that started inside the control. */
+    func &.touchAxisX(x: Double, y: Double, width: Double, height: Double, travel: Double): Double =
+        vkTouchAxisX(x, y, width, height, travel)
+    func &.hasTouch(): Bool = vkHasTouch() != 0
+    /** True for any contact inside the rectangle, or just its initial press when [edge] is set. */
+    func &.touchIn(x: Double, y: Double, width: Double, height: Double, edge: Bool = false): Bool =
+        vkTouchIn(x, y, width, height, if edge then 1 else 0) != 0
     func &.mouseX(): Double = vkMouse(0)
     func &.mouseY(): Double = vkMouse(1)
     func &.textInput(): String = azCstring(self.inp.state, 4128)

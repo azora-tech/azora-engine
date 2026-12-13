@@ -206,7 +206,12 @@ cook() {
                 [ "$stale" = 1 ] || continue
                 mkdir -p "$(dirname "$output")" "$STAGE/stages"
                 echo "azora-engine: ${source#"$ENGINE"/} ($target)"
-                compiler compile "$target" "$source" "${IMPORTS[@]}" -o "$STAGE/stages/"
+                # A single portable SPIR-V binary runs on the full Vulkan range.
+                if [ "$target" = spv ]; then
+                    compiler compile spv "$source" --profile vulkan1.0 "${IMPORTS[@]}" -o "$STAGE/stages/"
+                else
+                    compiler compile "$target" "$source" "${IMPORTS[@]}" -o "$STAGE/stages/"
+                fi
                 : > "$STAGE/manifest"
                 for product in "$STAGE"/stages/*."$target"; do
                     printf '%s\n' "$(basename "$product")" >> "$STAGE/manifest"

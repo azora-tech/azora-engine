@@ -5,6 +5,7 @@
 #include <android/keycodes.h>
 #include <android/window.h>
 #include <stdio.h>
+#include <dlfcn.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -16,6 +17,52 @@ static uint8_t *input;
 static bool resumed;
 static double mouse[2];
 static int primary = -1;
+static double scaleX = 1, scaleY = 1;
+void hostInputScale(double x, double y) {
+    scaleX = x;
+    scaleY = y;
+}
+// Pointer indices can change after any finger lifts. The Android pointer
+// id stays stable until UP, so each thumb owns its own held and press state.
+typedef struct {
+    double x, y, downX, downY;
+    bool held, pressed;
+    uint64_t order;
+} Touch;
+static Touch touches[32];
+static uint64_t pressOrder;
+
+int vkMobilePerformance(void) { return AZORA_MOBILE_PERFORMANCE; }
+int vkHasTouch(void) { return 1; }
+int vkTouchIn(double x, double y, double w, double h, int edge) {
+    for (int id = 0; id < 32; ++id) {
+        const Touch *t = &touches[id];
+        if (!(edge ? t->pressed : t->held))
+            continue;
+        double px = edge ? t->downX : t->x;
+        double py = edge ? t->downY : t->y;
+        if (px >= x && px < x + w && py >= y && py < y + h)
+            return 1;
+    }
+    return 0;
+}
+// Capture by DOWN, even if a drag leaves the bounds. A second finger on a
+// pedal (or a change in Android's pointer indices) cannot take the steering.
+double vkTouchAxisX(double x, double y, double w, double h, double travel) {
+    const Touch *owner = NULL;
+    if (travel <= 0.0)
+        return 0.0;
+    for (int id = 0; id < 32; ++id) {
+        const Touch *t = &touches[id];
+        if (t->held && t->downX >= x && t->downX < x + w && t->downY >= y && t->downY < y + h &&
+            (!owner || t->order < owner->order))
+            owner = t;
+    }
+    if (!owner)
+        return 0.0;
+    double axis = (owner->x - (x + 0.5 * w)) / travel;
+    return axis < -1.0 ? -1.0 : axis > 1.0 ? 1.0 : axis;
+}
 static int keyCode(int k) {
     if (k >= AKEYCODE_A && k <= AKEYCODE_Z)
         return 'A' + k - AKEYCODE_A;
@@ -72,6 +119,7 @@ static int32_t event(struct android_app *a, AInputEvent *ev) {
     size_t index =
         (action & AMOTION_EVENT_ACTION_POINTER_INDEX_MASK) >> AMOTION_EVENT_ACTION_POINTER_INDEX_SHIFT;
     if (kind == AMOTION_EVENT_ACTION_CANCEL) {
+        memset(touches, 0, sizeof touches);
         input[4096] = 0;
         primary = -1;
         return 1;
@@ -81,25 +129,46 @@ static int32_t event(struct android_app *a, AInputEvent *ev) {
         input[4096] = input[4100] = 1;
     }
     for (size_t i = 0; i < AMotionEvent_getPointerCount(ev); i++) {
-        if (AMotionEvent_getPointerId(ev, i) != primary)
+        int id = AMotionEvent_getPointerId(ev, i);
+        if (id < 0 || id >= 32)
             continue;
-        mouse[0] = AMotionEvent_getX(ev, i);
-        mouse[1] = AMotionEvent_getY(ev, i);
+        Touch *t = &touches[id];
+        t->x = AMotionEvent_getX(ev, i) * scaleX;
+        t->y = AMotionEvent_getY(ev, i) * scaleY;
+        if (i == index && (kind == AMOTION_EVENT_ACTION_DOWN || kind == AMOTION_EVENT_ACTION_POINTER_DOWN)) {
+            t->pressed = t->held = true;
+            t->order = ++pressOrder;
+            t->downX = t->x;
+            t->downY = t->y;
+        }
+        if (i == index && (kind == AMOTION_EVENT_ACTION_UP || kind == AMOTION_EVENT_ACTION_POINTER_UP))
+            t->held = false;
+        if (id != primary)
+            continue;
+        mouse[0] = t->x;
+        mouse[1] = t->y;
         if (kind == AMOTION_EVENT_ACTION_UP || (kind == AMOTION_EVENT_ACTION_POINTER_UP && i == index)) {
             input[4096] = 0;
             primary = -1;
         }
-        break;
     }
     return 1;
 }
 static void lifecycle(struct android_app *a, int32_t command) {
+    if (command == APP_CMD_INIT_WINDOW && a->window) {
+        // Optional Android 11+ hint. The OS chooses a supported refresh mode.
+        int32_t (*rate)(ANativeWindow *, float, int8_t) = dlsym(RTLD_DEFAULT, "ANativeWindow_setFrameRate");
+        if (rate)
+            rate(a->window, 120.0f, 0);
+    }
     if (command == APP_CMD_TERM_WINDOW)
         detachSurface();
     if (command == APP_CMD_RESUME)
         resumed = true;
-    if (command == APP_CMD_PAUSE) {
+    if (command == APP_CMD_PAUSE)
         resumed = false;
+    if (command == APP_CMD_PAUSE || command == APP_CMD_LOST_FOCUS || command == APP_CMD_TERM_WINDOW) {
+        memset(touches, 0, sizeof touches);
         primary = -1;
         if (input)
             memset(input, 0, 4656);
@@ -115,6 +184,8 @@ static bool pump(bool wait) {
 }
 int vkPoll(int64_t state) {
     input = (uint8_t *)state;
+    for (int id = 0; id < 32; ++id)
+        touches[id].pressed = false;
     if (input) {
         memset(input + 2048, 0, 2048);
         memset(input + 4100, 0, 556);
@@ -217,6 +288,7 @@ static bool unpack(AAssetManager *manager) {
 extern int main(void);
 void android_main(struct android_app *instance) {
     app = instance;
+    memset(touches, 0, sizeof touches);
     resumed = false;
     app->onAppCmd = lifecycle;
     app->onInputEvent = event;

@@ -604,7 +604,7 @@ impl App {
         fin x = photonUnit(photonCross(up, z))
         fin y = photonCross(z, x)
         fin half = self.gpu.detailHalf
-        fin texel = 2.0 * half / (detailResolution as Double)
+        fin texel = 2.0 * half / (gfxWidth(self.gpu.detailMap) as Double)
         fin focus: Vec3 = .(self.gpu.focusX, self.gpu.focusY, self.gpu.focusZ)
         fin cx = (floor(photonDot(x, focus) / texel) as Double) * texel
         fin cy = (floor(photonDot(y, focus) / texel) as Double) * texel
@@ -658,7 +658,7 @@ impl App {
         self.gpu.view = copyMat4(cascade.cameraView)
         pokeMat4(self.gpu.detailLight, 0, cascade.light)
         azPokeF32(self.gpu.detailLight, 64, cascade.texel)
-        azPokeF32(self.gpu.detailLight, 68, 1.0 / (detailResolution as Double))
+        azPokeF32(self.gpu.detailLight, 68, 1.0 / (gfxWidth(self.gpu.detailMap) as Double))
         azPokeF32(self.gpu.detailLight, 72, self.gpu.detailStrength)
         // Two texels of depth: enough that a lit slope does not shade itself.
         azPokeF32(self.gpu.detailLight, 76, cascade.texel / cascade.reach)
@@ -890,18 +890,8 @@ func sceneSlot(cache: SceneMeshCache!, world: World!, entity: Entity, pass: Int,
 inline fin sceneMeshSmallest: Double = 0.75
 
 /** Whether a sphere at ([x], [y], [z]) of [radius] reaches into the view of [clip]. */
-func sphereInClip(clip: Mat4&, x: Double, y: Double, z: Double, radius: Double): Bool {
-    fin cx = clip.m00*x+clip.m01*y+clip.m02*z+clip.m03
-    fin cy = clip.m10*x+clip.m11*y+clip.m12*z+clip.m13
-    fin depth = clip.m20*x+clip.m21*y+clip.m22*z+clip.m23
-    fin w = clip.m30*x+clip.m31*y+clip.m32*z+clip.m33
-    fin rw = radius*sqrt(clip.m30*clip.m30+clip.m31*clip.m31+clip.m32*clip.m32)
-    fin rx = radius*sqrt(clip.m00*clip.m00+clip.m01*clip.m01+clip.m02*clip.m02)
-    fin ry = radius*sqrt(clip.m10*clip.m10+clip.m11*clip.m11+clip.m12*clip.m12)
-    fin rz = radius*sqrt(clip.m20*clip.m20+clip.m21*clip.m21+clip.m22*clip.m22)
-    return w+rw > 0.0 && depth+rz >= 0.0 && depth-rz <= w+rw &&
-        absValue(cx) <= w+rw+rx && absValue(cy) <= w+rw+ry
-}
+func sphereInClip(clip: Mat4&, x: Double, y: Double, z: Double, radius: Double): Bool =
+    visibleSphere(clip, x, y, z, radius)
 
 func boxPlaneInside(a: Double, b: Double, c: Double, d: Double, x0: Double, y0: Double, z0: Double,
                     x1: Double, y1: Double, z1: Double): Bool =

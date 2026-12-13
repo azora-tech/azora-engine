@@ -24,6 +24,8 @@ bridge .C {
     func gfxDepthState(handle: Long, descriptor: Long): Long
     func gfxDepthStencilDescriptor(): Long
     func gfxDispatch(handle: Long, groups: Long, threads: Long): Long
+    func gfxDrawQuad(handle: Long, data: Long, sampler: Long, texture: Long): Long
+    func gfxDrawMesh(handle: Long, mesh: Long, vertices: Long, uniforms: Long): Long
     func gfxDraw(handle: Long, primitive: Long, start: Long, count: Long): Long
     func gfxDrawIndexed(handle: Long, primitive: Long, count: Long, indexType: Long, indices: Long, offset: Long): Long
     func gfxDrawInstanced(handle: Long, primitive: Long, start: Long, count: Long, instances: Long): Long

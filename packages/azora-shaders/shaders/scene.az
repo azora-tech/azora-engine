@@ -59,14 +59,6 @@ func sceneFragment(input: SceneVertex, u: @Uniform(1) U3, photons: @ReadOnlyStor
     return Float4(mix(lit, u.fog.xyz, haze), u.color.a)
 }
 
-/** 2D uniforms: viewport in points, mode (0 colour, 1 glyph, 2 image, 3 shape, 4 round image) and the shape. */
-pack U2 {
-    fin viewport: Float2
-    fin mode: Float
-    fin pad: Float
-    fin shape: Float4
-}
-
 pack FlatVertex {
     @Position
     fin position: Float4
@@ -74,43 +66,52 @@ pack FlatVertex {
     fin uv: Float2
     @Location(1)
     fin color: Float4
+    @Location(2)
+    fin shape: Float4
+    @Location(3)
+    fin mode: Float
 }
 
 /** A 2D vertex (x, y, u, v, r, g, b, a) in points, top-left origin. */
 @Vertex
-func flatVertex(id: @VertexIndex UInt, verts: @ReadOnlyStorage(0) Float, u: @Uniform(1) U2): FlatVertex {
-    fin base = Int(id) * 8
+func flatVertex(id: @VertexIndex UInt, verts: @ReadOnlyStorage(0) Float): FlatVertex {
+    // Every six vertices share eight floats of viewport, mode and shape.
+    // Shapes of different sizes can now share one draw without reordering.
+    fin quad = Int(id) / 6
+    fin base = Int(id) * 8 + quad * 8
+    fin info = quad * 56 + 48
     fin p = Float2(verts[base], verts[base + 1])
-    return FlatVertex(Float4(p.x / u.viewport.x * 2.0 - 1.0, 1.0 - p.y / u.viewport.y * 2.0, 0.0, 1.0),
-        Float2(verts[base + 2], verts[base + 3]), Float4(verts[base + 4], verts[base + 5], verts[base + 6], verts[base + 7]))
+    return FlatVertex(Float4(p.x / verts[info] * 2.0 - 1.0, 1.0 - p.y / verts[info + 1] * 2.0, 0.0, 1.0),
+        Float2(verts[base + 2], verts[base + 3]), Float4(verts[base + 4], verts[base + 5], verts[base + 6], verts[base + 7]),
+        Float4(verts[info + 4], verts[info + 5], verts[info + 6], verts[info + 7]), verts[info + 2])
 }
 
 @Fragment
-func flatFragment(input: FlatVertex, u: @Uniform(1) U2, tex: @Texture(0) Texture2D, smp: @Sampler(0) Sampler): Float4 {
-    if u.mode > 3.5 {
-        fin coverage = clamp(0.5 + u.shape.z - distance(input.position.xy, u.shape.xy), 0.0, 1.0)
+func flatFragment(input: FlatVertex, tex: @Texture(0) Texture2D, smp: @Sampler(0) Sampler): Float4 {
+    if input.mode > 3.5 {
+        fin coverage = clamp(0.5 + input.shape.z - distance(input.position.xy, input.shape.xy), 0.0, 1.0)
         fin pixel = tex.sample(smp, input.uv)
         return Float4(pixel.rgb * input.color.rgb, pixel.a * input.color.a * coverage)
     }
-    if u.mode > 2.5 {
+    if input.mode > 2.5 {
         // Shape mode: uv is the pixel offset inside a rounded rectangle of shape.xy pixels with corner
         // radius shape.z; shape.w > 0 strokes only an inner border that many pixels wide. Coverage is
         // the signed distance to the edge, which antialiases every corner.
-        fin halfSize = u.shape.xy * 0.5
-        fin radius = min(u.shape.z, min(halfSize.x, halfSize.y))
+        fin halfSize = input.shape.xy * 0.5
+        fin radius = min(input.shape.z, min(halfSize.x, halfSize.y))
         fin q = abs(input.uv - halfSize) - halfSize + radius
         fin d = length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - radius
         var coverage = clamp(0.5 - d, 0.0, 1.0)
-        if u.shape.w > 0.0 then coverage *= clamp(0.5 + d + u.shape.w, 0.0, 1.0)
+        if input.shape.w > 0.0 then coverage *= clamp(0.5 + d + input.shape.w, 0.0, 1.0)
         return Float4(input.color.rgb, input.color.a * coverage)
     }
-    if u.mode > 1.5 {
+    if input.mode > 1.5 {
         // Image mode: the texture supplies colour, the vertex tints it.
         fin t = tex.sample(smp, input.uv)
         return Float4(t.rgb * input.color.rgb, t.a * input.color.a)
     }
     // Glyph mode: the texture is a coverage mask, the vertex is the colour.
-    if u.mode > 0.5 then return Float4(input.color.rgb, input.color.a * tex.sample(smp, input.uv).a)
+    if input.mode > 0.5 then return Float4(input.color.rgb, input.color.a * tex.sample(smp, input.uv).a)
     return input.color
 }
 

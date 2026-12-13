@@ -170,6 +170,7 @@ pack AzGpu {
     var detailReady: Bool = false
     var detailHalf: Double = 40.0
     var detailShadowsOnly: Bool = false
+    var mobilePerformance: Bool = false
     /** How dark the cascade's shadow is: the Photon Field's shadow strength. */
     var detailStrength: Double = 0.9
     /** True while meshes are drawn into [detailMap]: depth only, the sun's view. */
@@ -282,7 +283,7 @@ pack SceneMeshCache {
 
 func gpuFailed(): AzGpu = .(false, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, false, -1, 0, 0, 1.0, 0.5, 0.8, 0.3, 0.35)
 
-func gpuInit(scale: Double): AzGpu {
+func gpuInit(scale: Double, mobilePerformance: Bool = false): AzGpu {
     fin device = gfxDevice()
     if device == 0 {
         println("azora-engine: no graphics device")
@@ -387,7 +388,9 @@ func gpuInit(scale: Double): AzGpu {
     gpu.skyPipeline = makeSkyPipeline(device, lib)
     gpu.resolvePipeline = makeResolvePipeline(device, lib)
     gpu.detailPipeline = makeDepthPipeline(device, lib)
-    gpu.detailMap = sceneTexture(device, 252, detailResolution, detailResolution)
+    gpu.mobilePerformance = mobilePerformance
+    fin shadowSide: Long = if mobilePerformance then 768 else detailResolution
+    gpu.detailMap = sceneTexture(device, 252, shadowSide, shadowSide)
     gpu.detailLight = azAlloc(80)
     gpu.localLights = azAlloc(528)
     gpu.environment = azAlloc(64)

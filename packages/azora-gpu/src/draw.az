@@ -37,6 +37,20 @@ import engine.io
 
 // ── Meshes & 3D drawing ─────────────────────────────────────────────────
 
+/** Whether a sphere at ([x], [y], [z]) of [radius] reaches into the view of [clip]. */
+func visibleSphere(clip: Mat4&, x: Double, y: Double, z: Double, radius: Double): Bool {
+    fin cx = clip.m00*x+clip.m01*y+clip.m02*z+clip.m03
+    fin cy = clip.m10*x+clip.m11*y+clip.m12*z+clip.m13
+    fin depth = clip.m20*x+clip.m21*y+clip.m22*z+clip.m23
+    fin w = clip.m30*x+clip.m31*y+clip.m32*z+clip.m33
+    fin rw = radius*sqrt(clip.m30*clip.m30+clip.m31*clip.m31+clip.m32*clip.m32)
+    fin rx = radius*sqrt(clip.m00*clip.m00+clip.m01*clip.m01+clip.m02*clip.m02)
+    fin ry = radius*sqrt(clip.m10*clip.m10+clip.m11*clip.m11+clip.m12*clip.m12)
+    fin rz = radius*sqrt(clip.m20*clip.m20+clip.m21*clip.m21+clip.m22*clip.m22)
+    return w+rw > 0.0 && depth+rz >= 0.0 && depth-rz <= w+rw &&
+        absValue(cx) <= w+rw+rx && absValue(cy) <= w+rw+ry
+}
+
 func writeMeshVertex(bytes: Long, off: Long, x: Double, y: Double, z: Double, nx: Double, ny: Double, nz: Double): Long {
     azPokeF32(bytes, off, x)
     azPokeF32(bytes, off + 4, y)
@@ -277,6 +291,8 @@ impl App {
             gfxSetVertexBytes(gpu.enc, gpu.scratch, 224, 1)
             if indices != 0 {
                 gfxDrawIndexed(gpu.enc, 3, indexCount as Long, 1, indices, 0)
+            } else if gpu.mobilePerformance {
+                gfxDrawMesh(gpu.enc, mesh.buffer, mesh.count as Long, gpu.scratch)
             } else {
                 gfxDraw(gpu.enc, 3, 0, mesh.count as Long)
             }
@@ -310,6 +326,8 @@ impl App {
         if indices != 0 {
             // Triangles, 32-bit indices from the start of [indices].
             gfxDrawIndexed(gpu.enc, 3, indexCount as Long, 1, indices, 0)
+        } else if gpu.mobilePerformance {
+            gfxDrawMesh(gpu.enc, mesh.buffer, mesh.count as Long, gpu.scratch)
         } else {
             gfxDraw(gpu.enc, 3, 0, mesh.count as Long)
         }
@@ -689,12 +707,7 @@ impl App {
         azPokeF32(p, 212, shapeH)
         azPokeF32(p, 216, radius)
         azPokeF32(p, 220, stroke)
-        gfxSetVertexBytes(gpu.enc, p, 192, 0)
-        fin up = p + Long(192)
-        gfxSetVertexBytes(gpu.enc, up, 32, 1)
-        gfxSetFragmentBytes(gpu.enc, up, 32, 1)
-        gfxSetFragmentSamplerState(gpu.enc, gpu.sampler, 0)
-        gfxDraw(gpu.enc, 3, 0, 6)
+        gfxDrawQuad(gpu.enc, p, gpu.sampler, 0)
     }
 
     /**
@@ -772,7 +785,7 @@ impl App {
         pokeVert2d(p, 128, x1, y1, u1, v1, lower.r, lower.g, lower.b, lower.a)
         pokeVert2d(p, 160, x0, y1, u0, v1, lower.r, lower.g, lower.b, lower.a)
 
-        // U2 uniforms: viewport (2 floats) + useTex + pad, then the shape
+        // Quad tail: viewport (2 floats) + useTex + pad, then the shape
         // mode's size, corner radius and stroke width in pixels.
         azPokeF32(p, 192, gpu.depthW as Double)
         azPokeF32(p, 196, gpu.depthH as Double)
@@ -783,13 +796,7 @@ impl App {
         azPokeF32(p, 216, radius)
         azPokeF32(p, 220, stroke)
 
-        gfxSetVertexBytes(gpu.enc, p, 192, 0)
-        fin up = p + Long(192)
-        gfxSetVertexBytes(gpu.enc, up, 32, 1)
-        gfxSetFragmentBytes(gpu.enc, up, 32, 1)
-        gfxSetFragmentSamplerState(gpu.enc, gpu.sampler, 0)
-        if tex != 0 then gfxSetFragmentTexture(gpu.enc, tex, 0)
-        gfxDraw(gpu.enc, 3, 0, 6)
+        gfxDrawQuad(gpu.enc, p, gpu.sampler, tex)
     }
 
     // ── Text (text rasterization → textured quad) ───────────────────

@@ -89,9 +89,24 @@ The Android build produces a locally signed debug APK in
 `templates/third-person/.azora-build/vulkan-android/third-person.apk`.
 Use `run` with an attached adb device to install and launch it. Use
 `release` for an unsigned `aligned.apk` and set `AZORA_ANDROID_PACKAGE`
-to customize the application ID. Android requires API 29+ and Vulkan 1.2.
-Only arm64 is packaged. Touch maps to the primary pointer. The template's
-movement controls still use a keyboard.
+to customize the application ID. Android requires API 29+ and Vulkan.
+Only arm64 is packaged. The first touch also drives the mouse. Games can use
+`App.hasTouch()` and `App.touchIn(x, y, width, height, edge)` for independent
+held contacts or press edges. `App.touchAxisX(x, y, width, height, travel)`
+captures the oldest held finger that started inside the rectangle. It
+returns a value between -1 and 1 relative to the center, clamped at
+`travel` pixels on either side. Set `project.androidOrientation` in azora.azon
+to `sensorLandscape` for games that use a landscape HUD.
+
+Android's default `performance` profile requests 120 Hz where supported.
+It caps the short edge at 720 pixels and scales touch coordinates with the
+swapchain. It uses an analytic sky, a 768-pixel nearby shadow cascade and
+direct rendering when no scene effect needs a separate pass. Build with
+`AZORA_ANDROID_PROFILE=quality` for the native window resolution and the
+desktop lighting and temporal path. `AZORA_ANDROID_SHORT_EDGE` overrides the
+pixel cap (0 disables it) and `AZORA_ANDROID_OPTIMIZE` overrides `-O3`.
+The frame counter measures the game's frame loop. Actual display cadence
+depends on the device, scene and thermal state.
 
 Desktop Vulkan outputs live in `<project>/.azora-build/vulkan-<target>/`.
 Keep the cooked `shaders/` beside the executable and launch from the game
@@ -101,8 +116,12 @@ supplies the matching target, sysroot, SDL2 and Vulkan. Windows and desktop
 cross builds use the speech adapter only when given `AZORA_VOICE_LIB`, an
 archive built for the target.
 
-The device must support Vulkan 1.2, graphics and compute, independent
-blending and a transfer-destination swapchain for windowed rendering.
+The runtime negotiates the highest version available to the loader and
+GPU, from Vulkan 1.4 down to 1.0. Vulkan 1.0 requires VK_KHR_maintenance1.
+Every device needs graphics, compute, independent blending and a
+transfer-destination swapchain for windowed rendering. Portable SPIR-V 1.0
+works across these levels. For testing, cap the API version with
+`AZORA_VULKAN_MAX_VERSION=1.2`.
 The driver waits for the previous frame before reusing shared CPU buffers.
 Studio's embedded Metal view is separate from the standalone Vulkan window.
 

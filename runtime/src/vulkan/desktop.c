@@ -82,6 +82,10 @@ VkSurfaceKHR hostSurface(VkInstance instance) {
     VkSurfaceKHR surface;
     return SDL_Vulkan_CreateSurface(window, instance, &surface) ? surface : VK_NULL_HANDLE;
 }
+int vkMobilePerformance(void) { return 0; }
+double vkTouchAxisX(double x, double y, double w, double h, double travel) { return 0.0; }
+int vkHasTouch(void) { return 0; }
+int vkTouchIn(double x, double y, double w, double h, int edge) { return 0; }
 int vkWindowSize(int axis) { return axis ? height : width; }
 double vkClock(void) { return (double)SDL_GetPerformanceCounter() / SDL_GetPerformanceFrequency(); }
 double vkMouse(int axis) { return mouse[axis]; }

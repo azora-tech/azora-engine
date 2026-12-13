@@ -1,8 +1,11 @@
-// Vulkan 1.2 bindings for engine.objc.device. Rendering policy, pass order,
+// Vulkan 1.0–1.4 bindings for engine.objc.device. Rendering policy, pass order,
 // resource slots, uniforms and draws are shared with the Metal implementation.
 // The engine records multiple command buffers on one thread and submits them
 // in commit order, which can differ from their creation order.
 #include "host.h"
+#ifdef __ANDROID__
+#include <android/log.h>
+#endif
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
@@ -29,7 +32,12 @@ struct Resource {
     int references;
 };
 typedef struct {
+    float lo[3], hi[3];
+} Bounds;
+typedef struct {
     Resource base;
+    Bounds *bounds;
+    bool immutable, mapped;
     VkBuffer buffer;
     VkDeviceMemory memory;
     void *data;
@@ -87,8 +95,25 @@ typedef struct {
     VkSemaphore done;
 } PresentImage;
 
+// Only recycle CPU-visible state after this slot's submission completes.
+// Shared GPU images remain ordered by the existing queue barriers.
+typedef struct {
+    VkCommandPool commands;
+    VkCommandBuffer uploads;
+    VkCommandBuffer *buffers;
+    uint32_t allocated, used;
+    VkSemaphore acquired;
+    VkFence fence;
+    Resource *retired;
+    Arena *arena;
+    Pool *pools, *current;
+    bool mapped;
+} Flight;
+#define FLIGHT (vk.flights[vk.slot])
+
 static struct {
     VkInstance instance;
+    uint32_t instanceVersion, deviceVersion;
     VkSurfaceKHR surface;
     VkPhysicalDevice physical;
     VkPhysicalDeviceProperties properties;
@@ -96,22 +121,18 @@ static struct {
     VkDevice device;
     VkQueue queue;
     uint32_t family, timestampBits;
-    VkCommandPool commands;
-    VkCommandBuffer uploads;
-    VkCommandBuffer *buffers;
-    uint32_t allocated, used;
+    Flight flights[2];
+    unsigned slot;
+    bool pending;
     VkSwapchainKHR swapchain;
     VkFormat format;
-    VkExtent2D extent;
-    VkSemaphore acquired;
+    VkExtent2D extent, window;
     PresentImage *images;
     uint32_t count, index;
-    bool headless, dirty, failed;
+    bool headless, dirty, failed, presented;
     Texture *screen, *white;
     VkSampler samplers[16];
-    Resource *live, *retired;
-    Arena *arena;
-    Pool *pools, *current;
+    Resource *live;
 } vk;
 #define DEV vk.device
 #define GENERAL VK_IMAGE_LAYOUT_GENERAL
@@ -127,7 +148,7 @@ static void *resource(size_t size, void (*drop)(Resource *), bool temporary) {
     }
     r->drop = drop;
     r->references = 1;
-    Resource **head = temporary ? &vk.retired : &vk.live;
+    Resource **head = temporary ? &FLIGHT.retired : &vk.live;
     r->next = *head;
     if (r->next)
         r->next->prev = &r->next;
@@ -142,18 +163,18 @@ static void release(void *object) {
     *r->prev = r->next;
     if (r->next)
         r->next->prev = r->prev;
-    r->next = vk.retired;
+    r->next = FLIGHT.retired;
     if (r->next)
         r->next->prev = &r->next;
-    r->prev = &vk.retired;
-    vk.retired = r;
+    r->prev = &FLIGHT.retired;
+    FLIGHT.retired = r;
 }
 static void collect(void) {
-    while (vk.retired) {
-        Resource *r = vk.retired;
-        vk.retired = r->next;
-        if (vk.retired)
-            vk.retired->prev = &vk.retired;
+    while (FLIGHT.retired) {
+        Resource *r = FLIGHT.retired;
+        FLIGHT.retired = r->next;
+        if (FLIGHT.retired)
+            FLIGHT.retired->prev = &FLIGHT.retired;
         if (r->drop)
             r->drop(r);
         free(r);
@@ -265,6 +286,7 @@ static VkDeviceMemory allocate(VkMemoryRequirements req, VkMemoryPropertyFlags f
 }
 static void dropBuffer(Resource *r) {
     Buffer *b = (Buffer *)r;
+    free(b->bounds);
     if (b->data)
         vkUnmapMemory(DEV, b->memory);
     vkDestroyBuffer(DEV, b->buffer, NULL);
@@ -292,22 +314,36 @@ fail:
     return NULL;
 }
 H gfxCreateBuffer(H device, H length, H options) { return length > 0 ? HANDLE(buffer(length)) : 0; }
-H gfxContents(H h) { return h ? HANDLE(PTR(Buffer, h)->data) : 0; }
+H gfxContents(H h) {
+    if (!h)
+        return 0;
+    Buffer *b = PTR(Buffer, h);
+    // gfxContents can expose a persistent writable pointer. Drain a previous
+    // use on first mapping, then fence frames which bind a mapped buffer.
+    if (!b->mapped && vk.flights[1 - vk.slot].fence &&
+        vkWaitForFences(DEV, 1, &vk.flights[1 - vk.slot].fence, VK_TRUE, UINT64_MAX) != VK_SUCCESS)
+        vk.failed = true;
+    b->immutable = false;
+    b->mapped = true;
+    return HANDLE(b->data);
+}
 H gfxUploadBuffer(H device, H bytes, H length, H options) {
     H h = gfxCreateBuffer(device, length, options);
-    if (h && bytes)
+    if (h && bytes) {
         memcpy(PTR(Buffer, h)->data, PTR(void, bytes), length);
+        PTR(Buffer, h)->immutable = true;
+    }
     return h;
 }
 // Small uniform and storage snapshots share persistently mapped chunks.
-static VkDescriptorBufferInfo snapshot(const void *src, VkDeviceSize length) {
+static VkDescriptorBufferInfo reserveBytes(VkDeviceSize length, char **data) {
     VkDeviceSize alignment = vk.properties.limits.minUniformBufferOffsetAlignment;
     if (alignment < vk.properties.limits.minStorageBufferOffsetAlignment)
         alignment = vk.properties.limits.minStorageBufferOffsetAlignment;
     if (alignment < 16)
         alignment = 16;
     VkDeviceSize size = (length + alignment - 1) & ~(alignment - 1);
-    Arena **p = &vk.arena;
+    Arena **p = &FLIGHT.arena;
     while (*p && (*p)->offset + size > (*p)->block->length)
         p = &(*p)->next;
     if (!*p) {
@@ -322,8 +358,15 @@ static VkDescriptorBufferInfo snapshot(const void *src, VkDeviceSize length) {
     Arena *a = *p;
     VkDescriptorBufferInfo result = {a->block->buffer, a->offset, length};
     char *dst = (char *)a->block->data + a->offset;
-    memcpy(dst, src, length);
+    *data = dst;
     a->offset += size;
+    return result;
+}
+static VkDescriptorBufferInfo snapshot(const void *src, VkDeviceSize length) {
+    char *dst = NULL;
+    VkDescriptorBufferInfo result = reserveBytes(length, &dst);
+    if (dst)
+        memcpy(dst, src, length);
     return result;
 }
 static void barrier(VkCommandBuffer cmd) {
@@ -334,17 +377,17 @@ static void barrier(VkCommandBuffer cmd) {
 }
 static VkCommandBuffer begin(void) {
     VkCommandBuffer cmd;
-    VkCommandBufferAllocateInfo alloc = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, NULL, vk.commands,
-                                         VK_COMMAND_BUFFER_LEVEL_PRIMARY, 1};
-    if (vk.used == vk.allocated) {
-        VkCommandBuffer *more = realloc(vk.buffers, (vk.allocated + 1) * sizeof(*more));
+    VkCommandBufferAllocateInfo alloc = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, NULL,
+                                         FLIGHT.commands, VK_COMMAND_BUFFER_LEVEL_PRIMARY, 1};
+    if (FLIGHT.used == FLIGHT.allocated) {
+        VkCommandBuffer *more = realloc(FLIGHT.buffers, (FLIGHT.allocated + 1) * sizeof(*more));
         if (!more)
             goto fail;
-        vk.buffers = more;
-        CHECK(vkAllocateCommandBuffers(DEV, &alloc, &vk.buffers[vk.allocated]));
-        vk.allocated++;
+        FLIGHT.buffers = more;
+        CHECK(vkAllocateCommandBuffers(DEV, &alloc, &FLIGHT.buffers[FLIGHT.allocated]));
+        FLIGHT.allocated++;
     }
-    cmd = vk.buffers[vk.used++];
+    cmd = FLIGHT.buffers[FLIGHT.used++];
     VkCommandBufferBeginInfo info = {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, NULL,
                                      VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT};
     CHECK(vkBeginCommandBuffer(cmd, &info));
@@ -355,9 +398,9 @@ fail:
     return VK_NULL_HANDLE;
 }
 static VkCommandBuffer uploads(void) {
-    if (!vk.uploads)
-        vk.uploads = begin();
-    return vk.uploads;
+    if (!FLIGHT.uploads)
+        FLIGHT.uploads = begin();
+    return FLIGHT.uploads;
 }
 static void transition(VkCommandBuffer cmd, VkImage image, VkImageAspectFlags aspect, VkImageLayout old,
                        VkImageLayout next) {
@@ -520,6 +563,11 @@ typedef struct {
     VkFormat colorFormats[2];
     Program *program;
     Options *depth;
+    VkPipeline active;
+    unsigned quadCount;
+    char *quadData;
+    H quadTexture, quadSampler;
+    Program *quadProgram;
     Slots slots[2];
 } Encoder;
 #define CMD(e) ((e)->commands->cmd)
@@ -738,7 +786,7 @@ fail:
     return VK_NULL_HANDLE;
 }
 static VkDescriptorSet allocateSet(VkDescriptorSetLayout layout) {
-    Pool **next = vk.current ? &vk.current : &vk.pools;
+    Pool **next = FLIGHT.current ? &FLIGHT.current : &FLIGHT.pools;
     for (;;) {
         if (!*next) {
             VkDescriptorPoolSize sizes[] = {{VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 512},
@@ -751,25 +799,38 @@ static VkDescriptorSet allocateSet(VkDescriptorSetLayout layout) {
             *next = calloc(1, sizeof(Pool));
             CHECK(vkCreateDescriptorPool(DEV, &info, NULL, &(*next)->pool));
         }
-        vk.current = *next;
+        FLIGHT.current = *next;
         VkDescriptorSetAllocateInfo alloc = {VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, NULL,
-                                             vk.current->pool, 1, &layout};
+                                             FLIGHT.current->pool, 1, &layout};
         VkDescriptorSet set;
         VkResult res = vkAllocateDescriptorSets(DEV, &alloc, &set);
         if (res == VK_SUCCESS)
             return set;
         if (res != VK_ERROR_OUT_OF_POOL_MEMORY && res != VK_ERROR_FRAGMENTED_POOL)
             goto fail;
-        next = &vk.current->next;
+        next = &FLIGHT.current->next;
     }
 fail:
     vk.failed = true;
     return VK_NULL_HANDLE;
 }
+// The pipeline and descriptors are recorded when a batch opens. Only
+// scissor changes, another draw, or ending the pass can interrupt the run.
+enum { QUAD_BYTES = 56 * sizeof(float), QUAD_BATCH = 64 };
+static void flushQuads(Encoder *e) {
+    if (e->quadCount) {
+        vkCmdDraw(CMD(e), 6 * e->quadCount, 1, 0, 0);
+        e->quadCount = 0;
+    }
+}
 static bool bind(Encoder *e, VkPipelineBindPoint point, VkPipeline pipe) {
+    flushQuads(e);
     if (!pipe || vk.failed)
         return false;
-    vkCmdBindPipeline(CMD(e), point, pipe);
+    if (e->active != pipe) {
+        vkCmdBindPipeline(CMD(e), point, pipe);
+        e->active = pipe;
+    }
     for (int n = 0; n < 2; n++) {
         Shader *s = e->program->stages[n];
         if (!s || !s->count)
@@ -831,6 +892,7 @@ static H bindBuffer(H h, int stage, H handle, H offset, H slot) {
         vk.failed = true;
         return 0;
     }
+    FLIGHT.mapped |= b->mapped;
     VkDescriptorBufferInfo info = {b->buffer, offset, b->length - offset};
     // CPU-generated skin matrices and vertex streams can start mid-alignment.
     // GPU-written counters use separately aligned slots in engine.particles.
@@ -863,6 +925,7 @@ void gfxSetScissorRect(H h, H x, H y, H w, H height) {
     Encoder *e = PTR(Encoder, h);
     if (!e)
         return;
+    flushQuads(e);
     if (x > e->extent.width)
         x = e->extent.width;
     if (y > e->extent.height)
@@ -874,6 +937,25 @@ void gfxSetScissorRect(H h, H x, H y, H w, H height) {
     VkRect2D rect = {{x, y}, {w, height}};
     vkCmdSetScissor(CMD(e), 0, 1, &rect);
 }
+H gfxDrawQuad(H h, H data, H samplerState, H texture) {
+    Encoder *e = PTR(Encoder, h);
+    if (!e || !e->program || !data)
+        return 0;
+    if (!e->quadCount || e->quadCount == QUAD_BATCH || e->quadTexture != texture ||
+        e->quadSampler != samplerState || e->quadProgram != e->program) {
+        flushQuads(e);
+        e->quadTexture = texture;
+        e->quadSampler = samplerState;
+        e->quadProgram = e->program;
+        e->slots[0].buffers[0] = reserveBytes(QUAD_BATCH * QUAD_BYTES, &e->quadData);
+        gfxSetFragmentSamplerState(h, samplerState, 0);
+        gfxSetFragmentTexture(h, texture, 0);
+        if (!bind(e, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline(e, 3)))
+            return 0;
+    }
+    memcpy(e->quadData + e->quadCount++ * QUAD_BYTES, PTR(void, data), QUAD_BYTES);
+    return 0;
+}
 H gfxDrawInstanced(H h, H primitive, H start, H count, H instances) {
     Encoder *e = PTR(Encoder, h);
     if (e && e->program && bind(e, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline(e, primitive)))
@@ -881,9 +963,86 @@ H gfxDrawInstanced(H h, H primitive, H start, H count, H instances) {
     return 0;
 }
 H gfxDraw(H h, H primitive, H start, H count) { return gfxDrawInstanced(h, primitive, start, count, 1); }
+// Azora's immutable position/normal triangle lists. Bound short consecutive
+// runs once. Adjacent runs in view share a draw, preserving triangle order
+// and vertex IDs. All tests are in mesh space, including the sun's view.
+enum { RUN_VERTICES = 192 };
+static bool meshBounds(Buffer *b, uint32_t count) {
+    if (!b->immutable || count < RUN_VERTICES * 4 || (uint64_t)count * 24 != b->length)
+        return false;
+    if (b->bounds)
+        return true;
+    const float *v = b->data;
+    b->bounds = malloc(((count + RUN_VERTICES - 1) / RUN_VERTICES) * sizeof(*b->bounds));
+    if (!b->bounds)
+        return false;
+    for (uint32_t i = 0; i < count; i += RUN_VERTICES) {
+        Bounds *box = &b->bounds[i / RUN_VERTICES];
+        for (int k = 0; k < 3; k++)
+            box->lo[k] = box->hi[k] = v[i * 6 + k];
+        for (uint32_t j = i + 1; j < count && j < i + RUN_VERTICES; j++) {
+            for (int k = 0; k < 3; k++) {
+                float value = v[j * 6 + k];
+                if (value < box->lo[k])
+                    box->lo[k] = value;
+                if (value > box->hi[k])
+                    box->hi[k] = value;
+            }
+        }
+    }
+    return true;
+}
+static bool inView(const Bounds *box, const float planes[6][4]) {
+    for (int p = 0; p < 6; p++) {
+        const float *plane = planes[p];
+        float farthest = plane[3];
+        for (int k = 0; k < 3; k++)
+            farthest += plane[k] * (plane[k] < 0 ? box->lo[k] : box->hi[k]);
+        if (farthest < -0.001f)
+            return false;
+    }
+    return true;
+}
+H gfxDrawMesh(H handle, H mesh, H vertices, H uniforms) {
+    Buffer *b = PTR(Buffer, mesh);
+    if (!b || !meshBounds(b, vertices))
+        return gfxDraw(handle, 3, 0, vertices);
+    Encoder *e = PTR(Encoder, handle);
+    const float *view = PTR(float, uniforms), *model = view + 16;
+    float planes[6][4];
+    for (int col = 0; col < 4; col++) {
+        float c[4] = {0};
+        for (int i = 0; i < 4; i++)
+            for (int row = 0; row < 4; row++)
+                c[row] += view[i * 4 + row] * model[col * 4 + i];
+        planes[0][col] = c[3] + c[0];
+        planes[1][col] = c[3] - c[0];
+        planes[2][col] = c[3] + c[1];
+        planes[3][col] = c[3] - c[1];
+        planes[4][col] = c[2];
+        planes[5][col] = c[3] - c[2];
+    }
+    bool bound = false;
+    uint32_t first = 0;
+    for (uint32_t i = 0; i < vertices; i += RUN_VERTICES) {
+        bool visible = inView(&b->bounds[i / RUN_VERTICES], planes);
+        if (visible && i + RUN_VERTICES < vertices)
+            continue;
+        uint32_t end = visible ? vertices : i;
+        if (first < end) {
+            if (!bound && !bind(e, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline(e, 3)))
+                return 0;
+            bound = true;
+            vkCmdDraw(CMD(e), end - first, 1, first, 0);
+        }
+        first = i + RUN_VERTICES;
+    }
+    return 0;
+}
 H gfxDrawIndexed(H h, H primitive, H count, H type, H indices, H offset) {
     Encoder *e = PTR(Encoder, h);
     if (e && indices && e->program && bind(e, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline(e, primitive))) {
+        FLIGHT.mapped |= PTR(Buffer, indices)->mapped;
         vkCmdBindIndexBuffer(CMD(e), PTR(Buffer, indices)->buffer, offset,
                              type ? VK_INDEX_TYPE_UINT32 : VK_INDEX_TYPE_UINT16);
         vkCmdDrawIndexed(CMD(e), count, 1, 0, 0, 0);
@@ -901,6 +1060,8 @@ H gfxDispatch(H h, H groups, H threads) {
 }
 H gfxFillBuffer(H h, H buffer, H offset, H bytes, H value) {
     Encoder *e = PTR(Encoder, h);
+    FLIGHT.mapped |= PTR(Buffer, buffer)->mapped;
+    PTR(Buffer, buffer)->immutable = false;
     vkCmdFillBuffer(CMD(e), PTR(Buffer, buffer)->buffer, offset, bytes, value);
     barrier(CMD(e));
     return 0;
@@ -1040,6 +1201,7 @@ H gfxEndEncoding(H h) {
     if (!h)
         return 0;
     Encoder *e = PTR(Encoder, h);
+    flushQuads(e);
     if (e->pass)
         vkCmdEndRenderPass(CMD(e));
     barrier(CMD(e));
@@ -1048,10 +1210,10 @@ H gfxEndEncoding(H h) {
 static bool submit(Commands *c, bool present) {
     VkCommandBuffer buffers[2];
     int n = 0;
-    if (vk.uploads) {
-        CHECK(vkEndCommandBuffer(vk.uploads));
-        buffers[n++] = vk.uploads;
-        vk.uploads = VK_NULL_HANDLE;
+    if (FLIGHT.uploads) {
+        CHECK(vkEndCommandBuffer(FLIGHT.uploads));
+        buffers[n++] = FLIGHT.uploads;
+        FLIGHT.uploads = VK_NULL_HANDLE;
     }
     if (c->queries)
         vkCmdWriteTimestamp(c->cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, c->queries, 1);
@@ -1061,13 +1223,16 @@ static bool submit(Commands *c, bool present) {
     VkSubmitInfo info = {VK_STRUCTURE_TYPE_SUBMIT_INFO};
     info.commandBufferCount = n;
     info.pCommandBuffers = buffers;
-    if (present) {
+    if (present && !vk.headless) {
         info.waitSemaphoreCount = info.signalSemaphoreCount = 1;
-        info.pWaitSemaphores = &vk.acquired;
+        info.pWaitSemaphores = &FLIGHT.acquired;
         info.pWaitDstStageMask = &wait;
         info.pSignalSemaphores = &vk.images[vk.index].done;
     }
-    CHECK(vkQueueSubmit(vk.queue, 1, &info, VK_NULL_HANDLE));
+    if (present)
+        CHECK(vkResetFences(DEV, 1, &FLIGHT.fence));
+    CHECK(vkQueueSubmit(vk.queue, 1, &info, present ? FLIGHT.fence : VK_NULL_HANDLE));
+    vk.pending = !present;
     return true;
 fail:
     vk.failed = true;
@@ -1105,8 +1270,10 @@ static void discardSwapchain(void) {
     if (vk.swapchain)
         vkDestroySwapchainKHR(DEV, vk.swapchain, NULL);
     vk.swapchain = VK_NULL_HANDLE;
-    vkDestroySemaphore(DEV, vk.acquired, NULL);
-    vk.acquired = VK_NULL_HANDLE;
+    for (unsigned i = 0; i < COUNT(vk.flights); ++i) {
+        vkDestroySemaphore(DEV, vk.flights[i].acquired, NULL);
+        vk.flights[i].acquired = VK_NULL_HANDLE;
+    }
     release(vk.screen);
     vk.screen = NULL;
 }
@@ -1119,20 +1286,24 @@ void detachSurface(void) {
 static void shutdownDevice(void) {
     detachSurface();
     if (DEV) {
-        vkDestroyCommandPool(DEV, vk.commands, NULL);
-        free(vk.buffers);
-        while (vk.pools) {
-            Pool *p = vk.pools;
-            vk.pools = p->next;
-            vkDestroyDescriptorPool(DEV, p->pool, NULL);
-            free(p);
+        for (vk.slot = 0; vk.slot < COUNT(vk.flights); ++vk.slot) {
+            vkDestroyFence(DEV, FLIGHT.fence, NULL);
+            vkDestroyCommandPool(DEV, FLIGHT.commands, NULL);
+            free(FLIGHT.buffers);
+            while (FLIGHT.pools) {
+                Pool *p = FLIGHT.pools;
+                FLIGHT.pools = p->next;
+                vkDestroyDescriptorPool(DEV, p->pool, NULL);
+                free(p);
+            }
+            while (FLIGHT.arena) {
+                Arena *a = FLIGHT.arena;
+                FLIGHT.arena = a->next;
+                free(a);
+            }
+            collect();
         }
-        while (vk.arena) {
-            Arena *a = vk.arena;
-            vk.arena = a->next;
-            free(a);
-        }
-        collect();
+        vk.slot = 0;
         // Drain programs first: they retain their shader modules.
         for (Resource *r = vk.live, *next; r; r = next) {
             next = r->next;
@@ -1159,11 +1330,29 @@ void vkWindowClose(void) {
     closeAudio();
     hostClose();
 }
-static bool selectDevice(VkPhysicalDevice physical) {
+// Do not import vkEnumerateInstanceVersion at link time. A 1.0 loader lacks it.
+static uint32_t loaderVersion(void) {
+    PFN_vkEnumerateInstanceVersion query =
+        (PFN_vkEnumerateInstanceVersion)vkGetInstanceProcAddr(NULL, "vkEnumerateInstanceVersion");
+    uint32_t version = VK_API_VERSION_1_0;
+    if (query && query(&version) != VK_SUCCESS)
+        return VK_API_VERSION_1_0;
+    uint32_t cap = VK_MAKE_VERSION(1, 4, 0);
+    const char *limit = getenv("AZORA_VULKAN_MAX_VERSION");
+    for (int i = 0; limit && i <= 4; i++) {
+        char label[] = "1.0";
+        label[2] += i;
+        if (!strcmp(limit, label))
+            cap = VK_MAKE_VERSION(1, i, 0);
+    }
+    return version < cap ? version : cap;
+}
+
+static bool selectDevice(VkPhysicalDevice physical, uint32_t requested) {
     VkPhysicalDeviceFeatures available;
     vkGetPhysicalDeviceProperties(physical, &vk.properties);
     vkGetPhysicalDeviceFeatures(physical, &available);
-    if (vk.properties.apiVersion < VK_API_VERSION_1_2 || !available.independentBlend)
+    if (vk.properties.apiVersion < requested || !available.independentBlend)
         return false;
     uint32_t count;
     vkGetPhysicalDeviceQueueFamilyProperties(physical, &count, NULL);
@@ -1185,8 +1374,12 @@ static bool selectDevice(VkPhysicalDevice physical) {
     float priority = 1;
     VkDeviceQueueCreateInfo q = {
         VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, NULL, 0, vk.family, 1, &priority};
-    const char *extensions[2];
+    const char *extensions[3];
     unsigned n = 0;
+    // 1.1 promoted maintenance1, used by the Y-flipped viewport and
+    // descriptor-pool exhaustion handling. On 1.0 the extension is required.
+    if (requested < VK_API_VERSION_1_1)
+        extensions[n++] = VK_KHR_MAINTENANCE1_EXTENSION_NAME;
     if (!vk.headless)
         extensions[n++] = VK_KHR_SWAPCHAIN_EXTENSION_NAME;
 #ifdef __APPLE__
@@ -1200,6 +1393,7 @@ static bool selectDevice(VkPhysicalDevice physical) {
     if (vkCreateDevice(physical, &device, NULL, &vk.device) != VK_SUCCESS)
         return false;
     vk.physical = physical;
+    vk.deviceVersion = requested;
     vkGetPhysicalDeviceMemoryProperties(physical, &vk.memory);
     vkGetDeviceQueue(DEV, vk.family, 0, &vk.queue);
     return true;
@@ -1238,48 +1432,78 @@ H gfxDevice(void) {
         goto fail;
     vk.headless = n == 0;
     VkApplicationInfo app = {
-        VK_STRUCTURE_TYPE_APPLICATION_INFO, NULL, "Azora", 1, "Azora Engine", 1, VK_API_VERSION_1_2};
+        VK_STRUCTURE_TYPE_APPLICATION_INFO, NULL, "Azora", 1, "Azora Engine", 1, loaderVersion()};
     VkInstanceCreateInfo ci = {VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
 #ifdef __APPLE__
     ext[n++] = VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME;
+    ext[n++] = VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME;
     ci.flags = VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
 #endif
     ci.pApplicationInfo = &app;
     ci.enabledExtensionCount = n;
     ci.ppEnabledExtensionNames = ext;
-    CHECK(vkCreateInstance(&ci, NULL, &vk.instance));
+    for (int minor = (int)VK_VERSION_MINOR(app.apiVersion); minor >= 0; --minor) {
+        app.apiVersion = VK_MAKE_VERSION(1, minor, 0);
+        VkResult created = vkCreateInstance(&ci, NULL, &vk.instance);
+        if (created == VK_SUCCESS) {
+            vk.instanceVersion = app.apiVersion;
+            break;
+        }
+        vk.instance = VK_NULL_HANDLE;
+        if (created != VK_ERROR_INCOMPATIBLE_DRIVER) {
+            fprintf(stderr, "azora-vulkan: vkCreateInstance failed (%d)\n", created);
+            goto fail;
+        }
+    }
+    if (!vk.instance)
+        goto fail;
     if (!vk.headless && !(vk.surface = hostSurface(vk.instance)))
         goto fail;
     uint32_t count = 0;
     CHECK(vkEnumeratePhysicalDevices(vk.instance, &count, NULL));
     VkPhysicalDevice *devices = calloc(count, sizeof(*devices));
-    if (vkEnumeratePhysicalDevices(vk.instance, &count, devices) == VK_SUCCESS)
-        for (uint32_t i = 0; i < count; i++)
-            if (selectDevice(devices[i]))
-                break;
+    if (devices && vkEnumeratePhysicalDevices(vk.instance, &count, devices) == VK_SUCCESS) {
+        // Prefer the highest usable common version across all adapters.
+        for (int minor = (int)VK_VERSION_MINOR(vk.instanceVersion); minor >= 0 && !DEV; --minor)
+            for (uint32_t i = 0; i < count; i++)
+                if (selectDevice(devices[i], VK_MAKE_VERSION(1, minor, 0)))
+                    break;
+    }
     free(devices);
     if (!DEV || !chooseFormat())
         goto fail;
     VkCommandPoolCreateInfo pool = {VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, NULL,
                                     VK_COMMAND_POOL_CREATE_TRANSIENT_BIT, vk.family};
-    CHECK(vkCreateCommandPool(DEV, &pool, NULL, &vk.commands));
+    VkFenceCreateInfo fence = {VK_STRUCTURE_TYPE_FENCE_CREATE_INFO, NULL, VK_FENCE_CREATE_SIGNALED_BIT};
+    for (unsigned i = 0; i < COUNT(vk.flights); ++i) {
+        CHECK(vkCreateCommandPool(DEV, &pool, NULL, &vk.flights[i].commands));
+        CHECK(vkCreateFence(DEV, &fence, NULL, &vk.flights[i].fence));
+    }
     H white = gfxCreateTexture(0, gfxTexture2D(70, 1, 1, 0));
     if (!white)
         goto fail;
     vk.white = PTR(Texture, white);
     uint32_t pixel = UINT32_MAX;
     gfxUploadRegion(white, 0, 0, 0, 1, 1, 1, 0, HANDLE(&pixel), 4);
-    fprintf(stderr, "azora-vulkan: device %s%s\n", vk.properties.deviceName,
-            vk.headless ? " (offscreen)" : "");
+    char message[384];
+    snprintf(message, sizeof message, "Vulkan 1.%u on %s (instance 1.%u, GPU 1.%u.%u)%s",
+             VK_VERSION_MINOR(vk.deviceVersion), vk.properties.deviceName,
+             VK_VERSION_MINOR(vk.instanceVersion), VK_VERSION_MINOR(vk.properties.apiVersion),
+             VK_VERSION_PATCH(vk.properties.apiVersion), vk.headless ? " (offscreen)" : "");
+    fprintf(stderr, "azora-vulkan: device %s\n", message);
+#ifdef __ANDROID__
+    __android_log_print(ANDROID_LOG_INFO, "AzoraVulkan", "%s", message);
+#endif
     return HANDLE(&vk);
 fail:
-    fprintf(stderr, "azora-vulkan: Vulkan 1.2 with graphics, compute and independent blending required\n");
+    fprintf(stderr, "azora-vulkan: need graphics, compute and independent blending (1.0 also requires "
+                    "VK_KHR_maintenance1)\n");
     shutdownDevice();
     return 0;
 }
 static bool resize(uint32_t width, uint32_t height) {
     discardSwapchain();
-    vk.extent = (VkExtent2D){width, height};
+    vk.window = vk.extent = (VkExtent2D){width, height};
     if (!vk.headless) {
         if (!vk.surface && !(vk.surface = hostSurface(vk.instance)))
             goto fail;
@@ -1287,6 +1511,19 @@ static bool resize(uint32_t width, uint32_t height) {
         CHECK(vkGetPhysicalDeviceSurfaceCapabilitiesKHR(vk.physical, vk.surface, &caps));
         if (caps.currentExtent.width != UINT32_MAX)
             vk.extent = caps.currentExtent;
+#ifdef __ANDROID__
+        // Android WSI scales swapchain images to the surface during presentation.
+        // Leave the native window alone, including its input coordinate space.
+        const uint32_t limit = AZORA_ANDROID_SHORT_EDGE;
+        uint32_t shortEdge = vk.extent.width < vk.extent.height ? vk.extent.width : vk.extent.height;
+        if (limit && shortEdge > limit) {
+            uint32_t w = (vk.extent.width * limit + shortEdge / 2) / shortEdge;
+            uint32_t h = (vk.extent.height * limit + shortEdge / 2) / shortEdge;
+            if (w >= caps.minImageExtent.width && h >= caps.minImageExtent.height)
+                vk.extent = (VkExtent2D){w, h};
+        }
+        hostInputScale((double)vk.extent.width / width, (double)vk.extent.height / height);
+#endif
         if (!(caps.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_DST_BIT) || !vk.extent.width ||
             !vk.extent.height)
             goto fail;
@@ -1320,7 +1557,8 @@ static bool resize(uint32_t width, uint32_t height) {
             vk.images[i].image = images[i];
         free(images);
         VkSemaphoreCreateInfo sem = {VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
-        CHECK(vkCreateSemaphore(DEV, &sem, NULL, &vk.acquired));
+        for (unsigned i = 0; i < COUNT(vk.flights); ++i)
+            CHECK(vkCreateSemaphore(DEV, &sem, NULL, &vk.flights[i].acquired));
         for (uint32_t i = 0; i < count; i++)
             CHECK(vkCreateSemaphore(DEV, &sem, NULL, &vk.images[i].done));
     }
@@ -1333,35 +1571,49 @@ fail:
     fprintf(stderr, "azora-vulkan: cannot create swapchain\n");
     return false;
 }
+static bool recreateOn(VkResult result) {
+#ifdef __ANDROID__
+    // With compositor scaling or a rotated display Android may continuously
+    // report SUBOPTIMAL for a usable swapchain. Window-size changes, surface
+    // loss and OUT_OF_DATE still recreate it.
+    return result == VK_ERROR_OUT_OF_DATE_KHR;
+#else
+    return result == VK_ERROR_OUT_OF_DATE_KHR || result == VK_SUBOPTIMAL_KHR;
+#endif
+}
 H vkAcquire(void) {
-    // All dynamic CPU buffers may be rewritten as soon as frame() returns.
-    CHECK(vkQueueWaitIdle(vk.queue));
     if (vk.failed)
         return 0;
-    // Keep an outstanding upload batch (startup or between-frame textures)
-    // alive across the command pool reset.
-    if (vk.uploads) {
-        gfxCommit(gfxCommandBuffer(0));
+    // Startup work and submissions outside a frame have no presentation fence.
+    if (FLIGHT.uploads && !gfxCommit(gfxCommandBuffer(0)))
+        goto fail;
+    if (vk.pending) {
         CHECK(vkQueueWaitIdle(vk.queue));
+        vk.pending = false;
+    } else if (FLIGHT.mapped) {
+        CHECK(vkWaitForFences(DEV, 1, &FLIGHT.fence, VK_TRUE, UINT64_MAX));
     }
-    CHECK(vkResetCommandPool(DEV, vk.commands, 0));
-    for (Pool *p = vk.pools; p; p = p->next)
+    vk.slot = 1 - vk.slot;
+    CHECK(vkWaitForFences(DEV, 1, &FLIGHT.fence, VK_TRUE, UINT64_MAX));
+    FLIGHT.mapped = false;
+    CHECK(vkResetCommandPool(DEV, FLIGHT.commands, 0));
+    for (Pool *p = FLIGHT.pools; p; p = p->next)
         CHECK(vkResetDescriptorPool(DEV, p->pool, 0));
-    vk.used = 0;
-    vk.current = vk.pools;
-    for (Arena *a = vk.arena; a; a = a->next)
+    FLIGHT.used = 0;
+    FLIGHT.current = FLIGHT.pools;
+    for (Arena *a = FLIGHT.arena; a; a = a->next)
         a->offset = 0;
     collect();
     uint32_t width = vkWindowSize(0), height = vkWindowSize(1);
     for (int tries = 0; tries < 3; tries++) {
-        if (!vk.screen || vk.dirty || width != vk.extent.width || height != vk.extent.height)
+        if (!vk.screen || vk.dirty || width != vk.window.width || height != vk.window.height)
             if (!resize(width, height))
                 goto fail;
         if (vk.headless)
             return HANDLE(vk.screen);
         VkResult res =
-            vkAcquireNextImageKHR(DEV, vk.swapchain, UINT64_MAX, vk.acquired, VK_NULL_HANDLE, &vk.index);
-        vk.dirty = res != VK_SUCCESS;
+            vkAcquireNextImageKHR(DEV, vk.swapchain, UINT64_MAX, FLIGHT.acquired, VK_NULL_HANDLE, &vk.index);
+        vk.dirty = recreateOn(res);
         if (res == VK_SUCCESS || res == VK_SUBOPTIMAL_KHR)
             return HANDLE(vk.screen);
         if (res == VK_ERROR_SURFACE_LOST_KHR)
@@ -1395,7 +1647,7 @@ int vkPresentFrame(H h, const char *path) {
         transition(c->cmd, out, screen->aspect, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
                    VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
     }
-    if (!submit(c, !vk.headless))
+    if (!submit(c, true))
         return 0;
     if (!vk.headless) {
         VkPresentInfoKHR info = {VK_STRUCTURE_TYPE_PRESENT_INFO_KHR,
@@ -1407,11 +1659,17 @@ int vkPresentFrame(H h, const char *path) {
                                  &vk.index,
                                  NULL};
         VkResult result = vkQueuePresentKHR(vk.queue, &info);
+#ifdef __ANDROID__
+        if (!vk.presented && (result == VK_SUCCESS || result == VK_SUBOPTIMAL_KHR)) {
+            vk.presented = true;
+            __android_log_print(ANDROID_LOG_INFO, "AzoraVulkan", "First frame presented");
+        }
+#endif
         if (result == VK_ERROR_SURFACE_LOST_KHR)
             detachSurface();
-        else if (result == VK_SUBOPTIMAL_KHR || result == VK_ERROR_OUT_OF_DATE_KHR)
+        else if (recreateOn(result))
             vk.dirty = true;
-        else if (result != VK_SUCCESS) {
+        else if (result != VK_SUCCESS && result != VK_SUBOPTIMAL_KHR) {
             fprintf(stderr, "azora-vulkan: present failed (%d)\n", result);
             return 0;
         }
@@ -1429,6 +1687,8 @@ int vkPresentFrame(H h, const char *path) {
 H gfxCopyBuffer(H h, H src, H from, H dst, H to, H length) {
     Encoder *e = PTR(Encoder, h);
     VkBufferCopy copy = {from, to, length};
+    FLIGHT.mapped |= PTR(Buffer, dst)->mapped || PTR(Buffer, src)->mapped;
+    PTR(Buffer, dst)->immutable = false;
     vkCmdCopyBuffer(CMD(e), PTR(Buffer, src)->buffer, PTR(Buffer, dst)->buffer, 1, &copy);
     barrier(CMD(e));
     return 0;

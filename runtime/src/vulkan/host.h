@@ -13,3 +13,6 @@ int writeFrame(const char *path, unsigned char *pixels, int width, int height, b
 void closeFonts(void);
 void hostClose(void);
 void closeAudio(void);
+#ifdef __ANDROID__
+void hostInputScale(double x, double y);
+#endif

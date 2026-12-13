@@ -11,6 +11,8 @@ FLAGS=("${AZORA_OPTIMIZE:--O2}" -Wno-override-module -I"$RUNTIME/vendor/stb")
 SOURCES=("$RUNTIME/src/ffi/az_ffi.c" "$DRIVER/driver.c" "$DRIVER/raster.c" "$DRIVER/audio.c")
 LINK=()
 if [ "$TARGET" = android ]; then
+    # Finder-launched Studio inherits a minimal PATH on macOS.
+    if [ "$HOST" = macos ]; then export PATH="$PATH:/opt/homebrew/bin:/usr/local/bin"; fi
     SDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-$HOME/Library/Android/sdk}}"
     NDK="${ANDROID_NDK_HOME:-}"
     if [ -z "$NDK" ]; then
@@ -25,7 +27,15 @@ PY
     CLANG_BIN="${TOOLCHAINS[0]}/bin/aarch64-linux-android29-clang"
     GLUE="$NDK/sources/android/native_app_glue"
     if [ ! -x "$CLANG_BIN" ]; then echo "Set ANDROID_NDK_HOME to an installed Android NDK." >&2; exit 1; fi
-    FLAGS+=(-fPIC -shared -I"$GLUE")
+    FLAGS[0]="${AZORA_ANDROID_OPTIMIZE:--O3}"
+    case "${AZORA_ANDROID_PROFILE:-performance}" in
+        performance) EDGE=720 ;;
+        quality) EDGE=0 ;;
+        *) echo "AZORA_ANDROID_PROFILE must be performance or quality" >&2; exit 2 ;;
+    esac
+    SHORT_EDGE="${AZORA_ANDROID_SHORT_EDGE:-$EDGE}"
+    if ! [[ "$SHORT_EDGE" =~ ^(0|[1-9][0-9]{2,3})$ ]]; then echo "Invalid Android short edge" >&2; exit 2; fi
+    FLAGS+=(-DAZORA_ANDROID_SHORT_EDGE="$SHORT_EDGE" -DAZORA_MOBILE_PERFORMANCE="$((EDGE != 0))" -fPIC -shared -I"$GLUE")
     SOURCES+=("$DRIVER/android.c" "$GLUE/android_native_app_glue.c")
     LINK+=(-Wl,--no-undefined -Wl,-z,max-page-size=16384 -landroid -llog -laaudio -lvulkan -lm -ldl)
     OUT="$BUILD_DIR/libazora.so"
@@ -69,8 +79,8 @@ if grep -q '@az_speech_start(' "$IR"; then
     elif [ "$TARGET" = android ] || { [ "$TARGET" = "$HOST" ] && [ "$TARGET" != windows ]; }; then
         ARCHIVER="${AR:-ar}"
         if [ "$TARGET" = android ]; then ARCHIVER="${TOOLCHAINS[0]}/bin/llvm-ar"; fi
-        AR="$ARCHIVER" AZORA_CLANG="$CLANG_BIN" bash "$RUNTIME/voice/build.sh" "$RUNTIME/build/vulkan-$TARGET"
-        LINK=("$RUNTIME/build/vulkan-$TARGET/libazora_voice.a" ${LINK[@]+"${LINK[@]}"})
+        AR="$ARCHIVER" AZORA_CLANG="$CLANG_BIN" bash "$RUNTIME/voice/build.sh" "$BUILD_DIR/voice"
+        LINK=("$BUILD_DIR/voice/libazora_voice.a" ${LINK[@]+"${LINK[@]}"})
     else
         echo "azora-engine: speech disabled. Set AZORA_VOICE_LIB to a $TARGET Flite adapter archive." >&2
         SOURCES+=("$DRIVER/voice-unavailable.c")

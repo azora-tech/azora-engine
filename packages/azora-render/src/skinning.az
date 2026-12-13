@@ -34,6 +34,8 @@ pack SkinnedMesh derives Clone {
     /** Optional UV atlas packing tangent-space normal X/Y and perceptual roughness in RGB. */
     var surface: String = ""
     var followParentPose: Bool = false
+    /** Conservative world-space radius over every pose. Zero disables culling. */
+    var cullRadius: Double = 0.0
 }
 
 @Component
@@ -155,6 +157,9 @@ impl App {
             fin entity = storageEntityAt<SkinnedMesh>(actors, row)
             if only.isValid && entity != only then continue
             if !world.isAlive(entity) || !visibleInWorld(world, entity) then continue
+            fin model = worldMatrix(world, entity)
+            fin radius = actors.values[row].cullRadius
+            if radius > 0.0 && !visibleSphere(gpu.view, model.m03, model.m13, model.m23, radius) then continue
             fin actor = actors.values[row].clone()
             fin index = skinAssetIndex(self, world, root, actor)
             let asset: SkinAsset& = ensureStorage<SkinAsset>(world).values[index].&
@@ -165,7 +170,6 @@ impl App {
             fin previous = if actor.transition < 1.0 then skinPose(asset, actor.previousClip, actor.previousPlayhead) else pose
             gfxSetRenderPipelineState(gpu.enc, pipeline)
             gfxSetDepthStencilState(gpu.enc, gpu.depthOn)
-            fin model = worldMatrix(world, entity)
             beginMeshCulling(gpu.enc, model)
             azCopy(gpu.scratch, gpu.viewProj, 64)
             pokeMat4(gpu.scratch, 64, model)

@@ -23,7 +23,8 @@
 module engine.gpu.draw
 
 import std.io
-import engine.objc
+import engine.objc.raster
+import engine.objc.device
 import engine.gpu
 import engine.core
 import engine.platform
@@ -58,13 +59,13 @@ func beginMeshCulling(encoder: Long, model: Mat4&) {
     fin determinant = model.m00 * (model.m11 * model.m22 - model.m12 * model.m21) -
         model.m01 * (model.m10 * model.m22 - model.m12 * model.m20) +
         model.m02 * (model.m10 * model.m21 - model.m11 * model.m20)
-    send1(encoder, sel("setFrontFacingWinding:"), if determinant < 0.0 then 0 else 1)
-    send1(encoder, sel("setCullMode:"), 2)
+    gfxSetFrontFacingWinding(encoder, if determinant < 0.0 then 0 else 1)
+    gfxSetCullMode(encoder, 2)
 }
 
 func endMeshCulling(encoder: Long) {
-    send1(encoder, sel("setCullMode:"), 0)
-    send1(encoder, sel("setFrontFacingWinding:"), 0)
+    gfxSetCullMode(encoder, 0)
+    gfxSetFrontFacingWinding(encoder, 0)
 }
 
 impl App {
@@ -72,7 +73,7 @@ impl App {
     /** Releases a caller-owned vertex buffer and clears its handle. Repeated release is harmless. */
     func &.releaseMesh(mesh: Mesh!) {
         if mesh.buffer != 0 {
-            send0(mesh.buffer, sel("release"))
+            gfxRelease(mesh.buffer)
             mesh.buffer = 0
             mesh.count = 0
         }
@@ -124,7 +125,7 @@ impl App {
             }
         }
 
-        fin buffer = send3(self.gpu.device, sel("newBufferWithBytes:length:options:"), bytes, Long(864), Long(0))
+        fin buffer = gfxUploadBuffer(self.gpu.device, bytes, Long(864), Long(0))
         azFree(bytes)
         return .(buffer, 36)
     }
@@ -174,7 +175,7 @@ impl App {
             off = writeMeshVertex(bytes, off, half, y1, z1, 1.0, 0.0, 0.0)
         }
 
-        fin buffer = send3(self.gpu.device, sel("newBufferWithBytes:length:options:"), bytes, total, Long(0))
+        fin buffer = gfxUploadBuffer(self.gpu.device, bytes, total, Long(0))
         azFree(bytes)
         return .(buffer, vertexCount)
     }
@@ -211,7 +212,7 @@ impl App {
                 }
             }
         }
-        fin buffer = send3(self.gpu.device, sel("newBufferWithBytes:length:options:"), bytes, total, Long(0))
+        fin buffer = gfxUploadBuffer(self.gpu.device, bytes, total, Long(0))
         azFree(bytes)
         return .(buffer, vertexCount)
     }
@@ -248,7 +249,7 @@ impl App {
             }
         }
 
-        fin buffer = send3(self.gpu.device, sel("newBufferWithBytes:length:options:"), bytes, total, Long(0))
+        fin buffer = gfxUploadBuffer(self.gpu.device, bytes, total, Long(0))
         azFree(bytes)
         return .(buffer, vertCount)
     }
@@ -266,25 +267,25 @@ impl App {
         if gpu.casting {
             // Into the sun's depth map: position only, no material.
             if gpu.mode != 2 {
-                send1(gpu.enc, sel("setRenderPipelineState:"), gpu.detailPipeline)
-                send1(gpu.enc, sel("setDepthStencilState:"), gpu.depthOn)
+                gfxSetRenderPipelineState(gpu.enc, gpu.detailPipeline)
+                gfxSetDepthStencilState(gpu.enc, gpu.depthOn)
                 gpu.mode = 2
             }
             azCopy(gpu.scratch, gpu.viewProj, 64)
             pokeMat4(gpu.scratch, 64, model)
-            send3(gpu.enc, sel("setVertexBuffer:offset:atIndex:"), mesh.buffer, 0, 0)
-            send3(gpu.enc, sel("setVertexBytes:length:atIndex:"), gpu.scratch, 224, 1)
+            gfxSetVertexBuffer(gpu.enc, mesh.buffer, 0, 0)
+            gfxSetVertexBytes(gpu.enc, gpu.scratch, 224, 1)
             if indices != 0 {
-                send5(gpu.enc, sel("drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:"), 3, indexCount as Long, 1, indices, 0)
+                gfxDrawIndexed(gpu.enc, 3, indexCount as Long, 1, indices, 0)
             } else {
-                send3(gpu.enc, sel("drawPrimitives:vertexStart:vertexCount:"), 3, 0, mesh.count as Long)
+                gfxDraw(gpu.enc, 3, 0, mesh.count as Long)
             }
             return
         }
         fin active = if pipeline == 0 then gpu.pipe3d else pipeline
         if gpu.mode != 0 || gpu.meshPipeline != active {
-            send1(gpu.enc, sel("setRenderPipelineState:"), active)
-            send1(gpu.enc, sel("setDepthStencilState:"), gpu.depthOn)
+            gfxSetRenderPipelineState(gpu.enc, active)
+            gfxSetDepthStencilState(gpu.enc, gpu.depthOn)
             gpu.mode = 0
             gpu.meshPipeline = active
         }
@@ -293,9 +294,9 @@ impl App {
         defer { if cullBack then endMeshCulling(gpu.enc) }
         if pipeline != 0 then gpu.fusion.bindTextures(gpu.enc, pipeline)
         self.writeSceneUniforms(gpu.scratch, model, r, g, b, lighting, emission)
-        send3(gpu.enc, sel("setVertexBuffer:offset:atIndex:"), mesh.buffer, 0, 0)
-        send3(gpu.enc, sel("setVertexBytes:length:atIndex:"), gpu.scratch, sceneUniformBytes, 1)
-        send3(gpu.enc, sel("setFragmentBytes:length:atIndex:"), gpu.scratch, sceneUniformBytes, 1)
+        gfxSetVertexBuffer(gpu.enc, mesh.buffer, 0, 0)
+        gfxSetVertexBytes(gpu.enc, gpu.scratch, sceneUniformBytes, 1)
+        gfxSetFragmentBytes(gpu.enc, gpu.scratch, sceneUniformBytes, 1)
         self.bindSceneLighting(lighting)
         // A mesh in the upscaler's scene pass leaves what its motion needs; the
         // terrain's indexed chunks do not move, so the camera's motion covers them.
@@ -308,9 +309,9 @@ impl App {
         }
         if indices != 0 {
             // Triangles, 32-bit indices from the start of [indices].
-            send5(gpu.enc, sel("drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:"), 3, indexCount as Long, 1, indices, 0)
+            gfxDrawIndexed(gpu.enc, 3, indexCount as Long, 1, indices, 0)
         } else {
-            send3(gpu.enc, sel("drawPrimitives:vertexStart:vertexCount:"), 3, 0, mesh.count as Long)
+            gfxDraw(gpu.enc, 3, 0, mesh.count as Long)
         }
     }
 
@@ -370,20 +371,20 @@ impl App {
         azPokeF32(gpu.scratch, sceneUniformBytes, 0.0)
         fin empty = gpu.scratch + sceneUniformBytes
         if lighting && !gpu.flatMaterials && !gpu.detailShadowsOnly && gpu.photonBuffer != 0 && (gpu.shadowsActive || gpu.indirectLighting) {
-            send3(gpu.enc, sel("setFragmentBuffer:offset:atIndex:"), gpu.photonBuffer, 0, 2)
+            gfxSetFragmentBuffer(gpu.enc, gpu.photonBuffer, 0, 2)
         } else {
-            send3(gpu.enc, sel("setFragmentBytes:length:atIndex:"), empty, 4, 2)
+            gfxSetFragmentBytes(gpu.enc, empty, 4, 2)
         }
         if lighting && !gpu.flatMaterials && !gpu.detailShadowsOnly && gpu.shadowsActive && gpu.staticShadowBuffer != 0 {
-            send3(gpu.enc, sel("setFragmentBuffer:offset:atIndex:"), gpu.staticShadowBuffer, 0, 3)
+            gfxSetFragmentBuffer(gpu.enc, gpu.staticShadowBuffer, 0, 3)
         } else {
-            send3(gpu.enc, sel("setFragmentBytes:length:atIndex:"), empty, 4, 3)
+            gfxSetFragmentBytes(gpu.enc, empty, 4, 3)
         }
-        if gpu.detailLight != 0 then send3(gpu.enc, sel("setFragmentBytes:length:atIndex:"), gpu.detailLight, 80, 4)
-        if gpu.detailMap != 0 then send2(gpu.enc, sel("setFragmentTexture:atIndex:"), gpu.detailMap, 30)
-        if gpu.localLights != 0 then send3(gpu.enc, sel("setFragmentBytes:length:atIndex:"), gpu.localLights, 528, 5)
-        if gpu.environment != 0 then send3(gpu.enc, sel("setFragmentBytes:length:atIndex:"), gpu.environment, 64, 6)
-        send2(gpu.enc, sel("setFragmentTexture:atIndex:"), if gpu.cloudShadow != 0 then gpu.cloudShadow else gpu.whiteTexture, 31)
+        if gpu.detailLight != 0 then gfxSetFragmentBytes(gpu.enc, gpu.detailLight, 80, 4)
+        if gpu.detailMap != 0 then gfxSetFragmentTexture(gpu.enc, gpu.detailMap, 30)
+        if gpu.localLights != 0 then gfxSetFragmentBytes(gpu.enc, gpu.localLights, 528, 5)
+        if gpu.environment != 0 then gfxSetFragmentBytes(gpu.enc, gpu.environment, 64, 6)
+        gfxSetFragmentTexture(gpu.enc, if gpu.cloudShadow != 0 then gpu.cloudShadow else gpu.whiteTexture, 31)
     }
 
     func &.setMaterialEye(eye: Vec3&) {
@@ -463,17 +464,10 @@ impl App {
         if pw <= 0.0 || ph <= 0.0 {
             // An empty rectangle is not a legal scissor; nothing is visible
             // anyway, so collapse it to a single pixel off in the corner.
-            azSendScissor(self.gpu.enc, sel("setScissorRect:"), 0, 0, 1, 1)
+            gfxSetScissorRect(self.gpu.enc, 0, 0, 1, 1)
             return
         }
-        azSendScissor(
-            self.gpu.enc
-            sel("setScissorRect:")
-            px as Long
-            py as Long
-            pw as Long
-            ph as Long
-        )
+        gfxSetScissorRect(self.gpu.enc, px as Long, py as Long, pw as Long, ph as Long)
     }
 
     /** Removes any scissor, restoring drawing to the whole window. */
@@ -481,7 +475,7 @@ impl App {
         fin scale = self.gpu.scale * self.gpu.passScale
         fin w = (self.width() as Double) * scale
         fin h = (self.height() as Double) * scale
-        azSendScissor(self.gpu.enc, sel("setScissorRect:"), 0, 0, w as Long, h as Long)
+        gfxSetScissorRect(self.gpu.enc, 0, 0, w as Long, h as Long)
     }
 
     /**
@@ -501,51 +495,30 @@ impl App {
         fin pw = width as Long
         fin ph = height as Long
         // 70 = MTLPixelFormatRGBA8Unorm.
-        fin descriptor = send4(
-            cls("MTLTextureDescriptor")
-            sel("texture2DDescriptorWithPixelFormat:width:height:mipmapped:")
-            70, pw, ph, 0
-        )
-        fin tex = send1(self.gpu.device, sel("newTextureWithDescriptor:"), descriptor)
+        fin descriptor = gfxTexture2D(70, pw, ph, 0)
+        fin tex = gfxCreateTexture(self.gpu.device, descriptor)
         if tex == 0 then return 0
-        azSendRegion(
-            tex
-            sel("replaceRegion:mipmapLevel:withBytes:bytesPerRow:")
-            0, 0, 0, pw, ph, 1, 0, pixels, pw * 4
-        )
+        gfxUploadRegion(tex, 0, 0, 0, pw, ph, 1, 0, pixels, pw * 4)
         return tex
     }
 
     /**
      * Decodes the PNG or JPEG at [path] onto the GPU.
      *
-     * CoreGraphics decodes it and draws it into an RGBA bitmap, top row first,
+     * The platform decodes it and draws it into an RGBA bitmap, top row first,
      * which is the layout [newTexture] takes. A file that is missing or is not
      * an image gives an empty [ImageTexture], which draws nothing. The texture
      * is the caller's until [releaseTexture].
      */
     func &.loadImage(path: String): ImageTexture {
-        fin provider = CGDataProviderCreateWithFilename(path)
-        if provider == 0 then return .()
-        var image = CGImageCreateWithPNGDataProvider(provider, Long(0), 1, 0)
-        if image == 0 then image = CGImageCreateWithJPEGDataProvider(provider, 0, 1, 0)
-        CGDataProviderRelease(provider)
-        if image == 0 then return .()
-        fin width = CGImageGetWidth(image)
-        fin height = CGImageGetHeight(image)
-        fin space = CGColorSpaceCreateDeviceRGB()
-        // 1 = kCGImageAlphaPremultipliedLast: RGBA, as MTLPixelFormatRGBA8Unorm reads it.
-        fin ctx = CGBitmapContextCreate(Long(0), width, height, Long(8), width * Long(4), space, 1)
-        var loaded: ImageTexture = .()
-        if ctx != 0 {
-            CGContextDrawImage(ctx, 0.0, 0.0, width as Double, height as Double, image)
-            fin texture = self.newTexture(width as Int, height as Int, CGBitmapContextGetData(ctx))
-            if texture != 0 then loaded = ImageTexture(texture, width as Int, height as Int)
-            CGContextRelease(ctx)
-        }
-        CGColorSpaceRelease(space)
-        CGImageRelease(image)
-        return loaded
+        fin bitmap = imageBitmap(path, self.gpu.scratch)
+        if bitmap == 0 then return .()
+        defer { dropBitmap(bitmap) }
+        fin width = azPeek64(self.gpu.scratch, 0) as Int
+        fin height = azPeek64(self.gpu.scratch, 8) as Int
+        fin texture = self.newTexture(width, height, bitmapBytes(bitmap))
+        if texture == 0 then return .()
+        return ImageTexture(texture, width, height)
     }
 
     /**
@@ -557,16 +530,12 @@ impl App {
     func updateTexture(tex: Long, width: Int, height: Int, pixels: Long) {
         if tex == 0 || width <= 0 || height <= 0 || pixels == 0 then return
         fin pw = width as Long
-        azSendRegion(
-            tex
-            sel("replaceRegion:mipmapLevel:withBytes:bytesPerRow:")
-            0, 0, 0, pw, height as Long, 1, 0, pixels, pw * 4
-        )
+        gfxUploadRegion(tex, 0, 0, 0, pw, height as Long, 1, 0, pixels, pw * 4)
     }
 
     /// Releases a texture created by [newTexture].
     func releaseTexture(tex: Long) {
-        if tex != 0 then send0(tex, sel("release"))
+        if tex != 0 then gfxRelease(tex)
     }
 
     /// Draws a whole texture into the rectangle at (`x`, `y`), unmodulated.
@@ -700,8 +669,8 @@ impl App {
         let gpu: AzGpu! = self.gpu
         if !gpu.hasEncoder then return
         if gpu.mode != 1 {
-            send1(gpu.enc, sel("setRenderPipelineState:"), gpu.pipe2d)
-            send1(gpu.enc, sel("setDepthStencilState:"), gpu.depthOff)
+            gfxSetRenderPipelineState(gpu.enc, gpu.pipe2d)
+            gfxSetDepthStencilState(gpu.enc, gpu.depthOff)
             gpu.mode = 1
         }
         fin s = gpu.scale
@@ -720,12 +689,12 @@ impl App {
         azPokeF32(p, 212, shapeH)
         azPokeF32(p, 216, radius)
         azPokeF32(p, 220, stroke)
-        send3(gpu.enc, sel("setVertexBytes:length:atIndex:"), p, 192, 0)
+        gfxSetVertexBytes(gpu.enc, p, 192, 0)
         fin up = p + Long(192)
-        send3(gpu.enc, sel("setVertexBytes:length:atIndex:"), up, 32, 1)
-        send3(gpu.enc, sel("setFragmentBytes:length:atIndex:"), up, 32, 1)
-        send2(gpu.enc, sel("setFragmentSamplerState:atIndex:"), gpu.sampler, 0)
-        send3(gpu.enc, sel("drawPrimitives:vertexStart:vertexCount:"), 3, 0, 6)
+        gfxSetVertexBytes(gpu.enc, up, 32, 1)
+        gfxSetFragmentBytes(gpu.enc, up, 32, 1)
+        gfxSetFragmentSamplerState(gpu.enc, gpu.sampler, 0)
+        gfxDraw(gpu.enc, 3, 0, 6)
     }
 
     /**
@@ -782,8 +751,8 @@ impl App {
         let gpu: AzGpu! = self.gpu
         if !gpu.hasEncoder then return
         if gpu.mode != 1 {
-            send1(gpu.enc, sel("setRenderPipelineState:"), gpu.pipe2d)
-            send1(gpu.enc, sel("setDepthStencilState:"), gpu.depthOff)
+            gfxSetRenderPipelineState(gpu.enc, gpu.pipe2d)
+            gfxSetDepthStencilState(gpu.enc, gpu.depthOff)
             gpu.mode = 1
         }
 
@@ -814,23 +783,23 @@ impl App {
         azPokeF32(p, 216, radius)
         azPokeF32(p, 220, stroke)
 
-        send3(gpu.enc, sel("setVertexBytes:length:atIndex:"), p, 192, 0)
+        gfxSetVertexBytes(gpu.enc, p, 192, 0)
         fin up = p + Long(192)
-        send3(gpu.enc, sel("setVertexBytes:length:atIndex:"), up, 32, 1)
-        send3(gpu.enc, sel("setFragmentBytes:length:atIndex:"), up, 32, 1)
-        send2(gpu.enc, sel("setFragmentSamplerState:atIndex:"), gpu.sampler, 0)
-        if tex != 0 then send2(gpu.enc, sel("setFragmentTexture:atIndex:"), tex, 0)
-        send3(gpu.enc, sel("drawPrimitives:vertexStart:vertexCount:"), 3, 0, 6)
+        gfxSetVertexBytes(gpu.enc, up, 32, 1)
+        gfxSetFragmentBytes(gpu.enc, up, 32, 1)
+        gfxSetFragmentSamplerState(gpu.enc, gpu.sampler, 0)
+        if tex != 0 then gfxSetFragmentTexture(gpu.enc, tex, 0)
+        gfxDraw(gpu.enc, 3, 0, 6)
     }
 
-    // ── Text (CoreText rasterization → textured quad) ───────────────────
+    // ── Text (text rasterization → textured quad) ───────────────────
 
     /// Text at (x, y) with an explicit color, in the system interface font.
     func !.uiTextColored(text: String, x: Double, y: Double, size: Double, r: Double, g: Double, b: Double) {
         self.uiTextFont(text, x, y, size, r, g, b, uiFontRegular)
     }
 
-    /** Draws the CoreText bitmap one-to-one at backing resolution. */
+    /** Draws the text bitmap one-to-one at backing resolution. */
     func !.drawTextBitmap(texture: Long, x: Double, y: Double, width: Double, height: Double, r: Double, g: Double, b: Double) {
         fin scale = self.gpu.scale
         fin px = floor(x * scale + 0.5)
@@ -856,7 +825,7 @@ impl App {
             }
             if azTextCacheWidth() < 0.5 then return
         }
-        fin line = ctLineCreate(text, size, self.gpu.scratch, font)
+        fin line = makeTextLine(text, size, self.gpu.scratch, font)
         if line == 0 then return
         fin widthPts = azPeekF64(self.gpu.scratch, Long(3840))
         fin ascent = azPeekF64(self.gpu.scratch, Long(3848))
@@ -864,7 +833,7 @@ impl App {
         fin heightPts = ascent + descent
         if widthPts < 0.5 || heightPts < 0.5 {
             azTextCacheStore(font, size * s, text, 0, widthPts, ascent, descent)
-            CFRelease(line)
+            dropLine(line)
             return
         }
 
@@ -872,27 +841,16 @@ impl App {
         fin ph = (heightPts * s) as Long + Long(1)
 
         // Rasterize white text into an RGBA bitmap (tinted by the quad color).
-        fin space = CGColorSpaceCreateDeviceRGB()
-        fin ctx = CGBitmapContextCreate(Long(0), pw, ph, Long(8), pw * Long(4), space, 1)
-        if ctx != 0 {
-            CGContextScaleCTM(ctx, s, s)
-            CGContextSetTextPosition(ctx, 0.0, descent)
-            CTLineDraw(line, ctx)
-
-            fin data = CGBitmapContextGetData(ctx)
-            fin td = send4(cls("MTLTextureDescriptor"), sel("texture2DDescriptorWithPixelFormat:width:height:mipmapped:"), Long(70), pw, ph, Long(0))
-            fin tex = send1(self.gpu.device, sel("newTextureWithDescriptor:"), td)
+        fin bitmap = textBitmap(line, pw, ph, s, descent)
+        if bitmap != 0 {
+            fin tex = self.newTexture(pw as Int, ph as Int, bitmapBytes(bitmap))
+            dropBitmap(bitmap)
             if tex != 0 {
-                azSendRegion(tex, sel("replaceRegion:mipmapLevel:withBytes:bytesPerRow:"), 0, 0, 0, pw, ph, 1, 0, data, pw * 4)
-                // The cache owns the texture from here; eviction releases it.
                 azTextCacheStore(font, size * s, text, tex, widthPts, ascent, descent)
-                // Bitmap rows are top-first, matching top-left-origin UVs.
                 self.drawTextBitmap(tex, x, y, widthPts, heightPts, r, g, b)
             }
-            CGContextRelease(ctx)
         }
-        CGColorSpaceRelease(space)
-        CFRelease(line)
+        dropLine(line)
     }
 
     /**
@@ -905,7 +863,7 @@ impl App {
         loop {
             fin texture = azTextCacheEvict(age)
             if texture == -1 then break
-            if texture != 0 then send0(texture, sel("release"))
+            if texture != 0 then gfxRelease(texture)
         }
         azTextCacheAdvance()
     }
@@ -917,11 +875,11 @@ impl App {
     func &.uiTextWidthFont(text: String, size: Double, font: String): Double {
         fin key = size * self.gpu.scale
         if azTextCacheFind(font, key, text) != 0 then return azTextCacheWidth()
-        fin line = ctLineCreate(text, size, self.gpu.scratch, font)
+        fin line = makeTextLine(text, size, self.gpu.scratch, font)
         if line == 0 then return 0.0
         fin w = azPeekF64(self.gpu.scratch, Long(3840))
         azTextCacheStore(font, key, text, 0, w, azPeekF64(self.gpu.scratch, 3848), azPeekF64(self.gpu.scratch, 3856))
-        CFRelease(line)
+        dropLine(line)
         return w
     }
 
@@ -929,30 +887,22 @@ impl App {
     func &.uiTextHeight(size: Double): Double {
         fin key = size * self.gpu.scale
         if azTextCacheFind(uiFontRegular, key, "Ag") != 0 then return azTextCacheAscent() + azTextCacheDescent()
-        fin line = ctLineCreate("Ag", size, self.gpu.scratch)
+        fin line = makeTextLine("Ag", size, self.gpu.scratch, uiFontRegular)
         if line == 0 then return size
         fin ascent = azPeekF64(self.gpu.scratch, Long(3848))
         fin descent = azPeekF64(self.gpu.scratch, Long(3856))
         azTextCacheStore(uiFontRegular, key, "Ag", 0, azPeekF64(self.gpu.scratch, 3840), ascent, descent)
-        CFRelease(line)
+        dropLine(line)
         return ascent + descent
     }
 
     /** Top of a text bitmap whose visible glyphs should be centered at [midY]. */
     func &.uiTextInkTop(text: String, size: Double, font: String, midY: Double): Double {
         fin scratch = self.gpu.scratch
-        fin line = ctLineCreate(text, size, scratch, font)
+        fin line = makeTextLine(text, size, scratch, font)
         if line == 0 then return midY - size * 0.5
-        defer { CFRelease(line) }
-        fin ascent = azPeekF64(scratch, 3848)
-        fin bounds = azSym("CTLineGetBoundsWithOptions")
-        if bounds != 0 {
-            // kCTLineBoundsUseGlyphPathBounds. Core Text measures y from the baseline.
-            azCallOutQuad(bounds, line, 8, scratch + 3872)
-            fin height = azPeekF64(scratch, 3896)
-            if height > 0.0 then return midY - ascent + azPeekF64(scratch, 3880) + height * 0.5
-        }
-        return midY - (ascent + azPeekF64(scratch, 3856)) * 0.5
+        defer { dropLine(line) }
+        return inkCenter(line, scratch, midY)
     }
 }
 
@@ -980,43 +930,6 @@ inline fin uiFontSemibold = ".AppleSystemUIFontDemi"
 /** A fixed-pitch font for source text, where columns must line up. */
 inline fin uiFontMonospace = "Menlo"
 
-/// Builds a CTLine for [text] at [size] in [font] (white). Writes width /
-/// ascent / descent as doubles at scratch offsets 3840/3848/3856.
-/// Caller releases the returned line with CFRelease.
-func ctLineCreate(text: String, size: Double, scratch: Long, font: String = uiFontRegular): Long {
-    fin utf8 = 134217984 // kCFStringEncodingUTF8
-    fin cfText = CFStringCreateWithCString(Long(0), text, utf8)
-    if cfText == 0 then return 0
-    fin fontName = CFStringCreateWithCString(Long(0), font, utf8)
-    fin ctFont = CTFontCreateWithName(fontName, size, Long(0))
-    fin white = CGColorCreateGenericRGB(1.0, 1.0, 1.0, 1.0)
-
-    // Attributes: { kCTFontAttributeName: font, kCTForegroundColorAttributeName: white }
-    azPoke64(scratch, 3872, globalObject("kCTFontAttributeName"))
-    azPoke64(scratch, 3880, globalObject("kCTForegroundColorAttributeName"))
-    azPoke64(scratch, 3888, ctFont)
-    azPoke64(scratch, 3896, white)
-    fin attrs = CFDictionaryCreate(
-        0, scratch + 3872, scratch + 3888, 2
-        azSym("kCFTypeDictionaryKeyCallBacks")
-        azSym("kCFTypeDictionaryValueCallBacks")
-    )
-
-    fin attrText = CFAttributedStringCreate(Long(0), cfText, attrs)
-    fin line = CTLineCreateWithAttributedString(attrText)
-
-    fin w = CTLineGetTypographicBounds(line, scratch + Long(3848), scratch + Long(3856), scratch + Long(3864))
-    azPokeF64(scratch, 3840, w)
-
-    CFRelease(attrText)
-    CFRelease(attrs)
-    CGColorRelease(white)
-    CFRelease(ctFont)
-    CFRelease(fontName)
-    CFRelease(cfText)
-    return line
-}
-
 func skyUniformVec(bytes: Long, offset: Long, vector: Vec3&, scale: Double, w: Double) {
     azPokeF32(bytes, offset, vector.x*scale)
     azPokeF32(bytes, offset+4, vector.y*scale)
@@ -1041,11 +954,11 @@ impl App {
         skyUniformVec(gpu.scratch, 48, up, tangent, 0.0)
         skyUniformVec(gpu.scratch, 64, sky.sun, 1.0, sky.daylight)
         skyUniformVec(gpu.scratch, 80, sky.moon, 1.0, 0.0)
-        send1(gpu.enc, sel("setRenderPipelineState:"), gpu.skyPipeline)
-        send1(gpu.enc, sel("setDepthStencilState:"), gpu.depthOff)
-        send3(gpu.enc, sel("setVertexBytes:length:atIndex:"), gpu.scratch, 96, 0)
-        send3(gpu.enc, sel("setFragmentBytes:length:atIndex:"), gpu.scratch, 96, 0)
-        send3(gpu.enc, sel("drawPrimitives:vertexStart:vertexCount:"), 3, 0, 3)
+        gfxSetRenderPipelineState(gpu.enc, gpu.skyPipeline)
+        gfxSetDepthStencilState(gpu.enc, gpu.depthOff)
+        gfxSetVertexBytes(gpu.enc, gpu.scratch, 96, 0)
+        gfxSetFragmentBytes(gpu.enc, gpu.scratch, 96, 0)
+        gfxDraw(gpu.enc, 3, 0, 3)
         self.gpu.mode = -1
     }
 }

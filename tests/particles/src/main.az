@@ -3,7 +3,7 @@ import std.math
 import engine.core
 import engine.math
 import engine.math.mat
-import engine.objc
+import engine.objc.device
 import engine.io
 import engine.gpu
 import engine.particles
@@ -27,27 +27,27 @@ func downView(block: Long, commands: Long, depth: Long, dt: Double, time: Double
 
 /** Copies a GPU pool into shared memory and answers its contents. */
 func readBack(queue: Long, device: Long, buffer: Long, bytes: Long): Long {
-    fin shared = send2(device, sel("newBufferWithLength:options:"), bytes, 0)
-    fin commands = send0(queue, sel("commandBuffer"))
-    fin blit = send0(commands, sel("blitCommandEncoder"))
-    send5(blit, sel("copyFromBuffer:sourceOffset:toBuffer:destinationOffset:size:"), buffer, 0, shared, 0, bytes)
-    send0(blit, sel("endEncoding"))
-    send0(commands, sel("commit"))
-    send0(commands, sel("waitUntilCompleted"))
+    fin shared = gfxCreateBuffer(device, bytes, 0)
+    fin commands = gfxCommandBuffer(queue)
+    fin blit = gfxBlitCommandEncoder(commands)
+    gfxCopyBuffer(blit, buffer, 0, shared, 0, bytes)
+    gfxEndEncoding(blit)
+    gfxCommit(commands)
+    gfxWaitUntilCompleted(commands)
     return shared
 }
 
 func step(queue: Long, run: ParticleSystem!, pipes: ParticlePipelines&, emitter: ParticleEmitter&, view: ParticleView!, origin: Vec3&) {
-    fin commands = send0(queue, sel("commandBuffer"))
+    fin commands = gfxCommandBuffer(queue)
     view.commands = commands
     run.simulate(pipes, emitter, view, origin)
-    send0(commands, sel("commit"))
-    send0(commands, sel("waitUntilCompleted"))
+    gfxCommit(commands)
+    gfxWaitUntilCompleted(commands)
 }
 
 func main() {
-    fin device = MTLCreateSystemDefaultDevice()
-    fin queue = send0(device, sel("newCommandQueue"))
+    fin device = gfxDevice()
+    fin queue = gfxNewCommandQueue(device)
     var pipes = makeParticlePipelines(device)
     fin block = azAlloc(192)
     fin origin: Vec3 = .(0.0, 0.0, 0.0)
@@ -91,8 +91,8 @@ func main() {
     thrown.rate = 0.0
     for i: Int in 0..<9 then step(queue, gpu, pipes, thrown, view, origin)
     fin back = readBack(queue, device, gpu.particles, 32)
-    fin gpuY = peekFloat32(send0(back, sel("contents")), 4)
-    send0(back, sel("release"))
+    fin gpuY = peekFloat32(gfxContents(back), 4)
+    gfxRelease(back)
     report("gpuMatchesCpu", pipes.ready && absValue(gpuY - expectedY) < 0.001, gpuY - expectedY)
 
     // GPU camera box: after the eye moves 100 m east every drop is around it.
@@ -104,33 +104,33 @@ func main() {
     view.eyeX = 100.0
     step(queue, drops, pipes, rain, view, origin)
     fin pool = readBack(queue, device, drops.particles, 4096 * 32)
-    fin contents = send0(pool, sel("contents"))
+    fin contents = gfxContents(pool)
     var inside = 0
     for i: Int in 0..<4096 {
         fin x = peekFloat32(contents, (i as Long) * 32)
         if absValue(x - 100.0) <= 9.01 then inside += 1
     }
-    send0(pool, sel("release"))
+    gfxRelease(pool)
     report("cameraBoxFollowsEye", inside == 4096, inside as Double)
 
     // GPU collisions: the ground plane y = 0 seen from 10 m above is the depth buffer; falling drops hit it.
-    fin descriptor = send4(cls("MTLTextureDescriptor"), sel("texture2DDescriptorWithPixelFormat:width:height:mipmapped:"), 252, 64, 64, 0)
-    send1(descriptor, sel("setUsage:"), 5)
-    send1(descriptor, sel("setStorageMode:"), 2)
-    fin depth = send1(device, sel("newTextureWithDescriptor:"), descriptor)
+    fin descriptor = gfxTexture2D(252, 64, 64, 0)
+    gfxSetUsage(descriptor, 5)
+    gfxSetStorageMode(descriptor, 2)
+    fin depth = gfxCreateTexture(device, descriptor)
     fin ground = mat4Perspective(60.0, 1.0, 0.1, 100.0)
     // Depth of a point 10 m in front: (m22 * -10 + m23) / 10.
     fin groundDepth = (ground.m22 * -10.0 + ground.m23) / 10.0
-    fin clearing = send0(queue, sel("commandBuffer"))
-    fin pass = send0(cls("MTLRenderPassDescriptor"), sel("renderPassDescriptor"))
-    fin attachment = send0(pass, sel("depthAttachment"))
-    send1(attachment, sel("setTexture:"), depth)
-    send1(attachment, sel("setLoadAction:"), 2)
-    send1(attachment, sel("setStoreAction:"), 1)
-    azSendF1(attachment, sel("setClearDepth:"), groundDepth)
-    send0(send1(clearing, sel("renderCommandEncoderWithDescriptor:"), pass), sel("endEncoding"))
-    send0(clearing, sel("commit"))
-    send0(clearing, sel("waitUntilCompleted"))
+    fin clearing = gfxCommandBuffer(queue)
+    fin pass = gfxRenderPassDescriptor()
+    fin attachment = gfxDepthAttachment(pass)
+    gfxSetTexture(attachment, depth)
+    gfxSetLoadAction(attachment, 2)
+    gfxSetStoreAction(attachment, 1)
+    gfxSetClearDepth(attachment, groundDepth)
+    gfxEndEncoding(gfxRenderEncoder(clearing, pass))
+    gfxCommit(clearing)
+    gfxWaitUntilCompleted(clearing)
     rain.collision = .Kill
     rain.extent = Vec3(4.0, 12.0, 4.0)
     var falling = particleSystem(device, queue, 4096, true, 2048)
@@ -140,28 +140,28 @@ func main() {
     var frames = 0
     while frames < 90 && hits == 0 {
         step(queue, falling, pipes, rain, view, origin)
-        hits = azPeek32(send0(falling.counters, sel("contents")), 4)
+        hits = azPeek32(gfxContents(falling.counters), 256)
         frames++
     }
     if hits > 0 {
         fin events = readBack(queue, device, falling.events, 32)
-        hitY = peekFloat32(send0(events, sel("contents")), 4)
-        send0(events, sel("release"))
+        hitY = peekFloat32(gfxContents(events), 4)
+        gfxRelease(events)
     }
     report("depthHitsRecorded", hits > 0 && absValue(hitY) < 0.05, hitY)
 
     // Those hits become splashes: a ring and droplets for each.
     var splash: ParticleEmitter = .(simulation: .GPU, capacity: 8192, lifeMin: 0.3, lifeMax: 0.3, gravity: 9.81, drag: 0.0, wind: 0.0, sizeStart: 0.02)
     var splashes = particleSystem(device, queue, 8192, true)
-    fin commands = send0(queue, sel("commandBuffer"))
+    fin commands = gfxCommandBuffer(queue)
     view.commands = commands
     falling.simulate(pipes, rain, view, origin)
     splashes.spawnFromHits(pipes, splash, view, falling, 4, 1)
-    send0(commands, sel("commit"))
-    send0(commands, sel("waitUntilCompleted"))
-    fin made = azPeek32(send0(splashes.counters, sel("contents")), 0)
-    fin recorded = azPeek32(send0(falling.counters, sel("contents")), 4)
+    gfxCommit(commands)
+    gfxWaitUntilCompleted(commands)
+    fin made = azPeek32(gfxContents(splashes.counters), 0)
+    fin recorded = azPeek32(gfxContents(falling.counters), 256)
     report("hitsSpawnSplashes", recorded > 0 && made == (if recorded > 2048 then 2048 else recorded) * 4, made as Double)
-    send0(depth, sel("release"))
+    gfxRelease(depth)
     azFree(block)
 }

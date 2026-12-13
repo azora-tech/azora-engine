@@ -11,7 +11,7 @@ import engine.input
 import engine.io
 import engine.math
 import engine.math.mat
-import engine.objc
+import engine.objc.device
 import engine.render.scene
 import engine.render.atmosphere
 import engine.scene
@@ -269,7 +269,7 @@ func simulateSceneEmitters(frame: Game!) {
     let emitters = ensureStorage<ParticleEmitter>(frame.world)
     if storageLength<ParticleEmitter>(emitters) == 0 || !ensureParticles(frame) then return
     let runtimes = ensureStorage<ParticleRuntime>(frame.world)
-    fin commands = send0(frame.window.gpu.queue, sel("commandBuffer"))
+    fin commands = gfxCommandBuffer(frame.window.gpu.queue)
     fin seen = particleViewOf(frame, commands)
     var index = 0
     while index < storageLength<ParticleEmitter>(emitters) {
@@ -287,7 +287,7 @@ func simulateSceneEmitters(frame: Game!) {
         }
         index++
     }
-    send0(commands, sel("commit"))
+    gfxCommit(commands)
 }
 
 /** Draws every scene emitter over the finished view. */
@@ -345,8 +345,8 @@ react func drawGameScene(frame: Game!, plan: SystemPlan&, meshes: PrimitiveMeshe
         ensureCloudTargets(gpu.device, frame.atmosphere, frame.view.fullWidth, frame.view.fullHeight, gpu.cloudDivisor)
         fin commands = updateAetherTables(gpu.queue, frame.atmosphere, sky)
         if gpu.timing {
-            send0(commands, sel("waitUntilCompleted"))
-            gpu.gpuSeconds += azSendD0(commands, sel("GPUEndTime")) - azSendD0(commands, sel("GPUStartTime"))
+            gfxWaitUntilCompleted(commands)
+            gpu.gpuSeconds += gfxEndTime(commands) - gfxStartTime(commands)
         }
         drawAtmosphereSky(frame.window.beginCustomSky(), gpu.depthOff, frame.atmosphere)
     }

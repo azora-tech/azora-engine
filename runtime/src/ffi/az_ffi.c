@@ -36,7 +36,11 @@
  *  3. dlsym access for exported constants (e.g. NSDefaultRunLoopMode).
  */
 
+#ifdef _WIN32
+#define _CRT_RAND_S
+#else
 #include <dlfcn.h>
+#endif
 #include <math.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -347,4 +351,34 @@ int64_t az_text_cache_evict(int64_t age) {
 
 /* ── Exported symbols / constants ──────────────────────────────────────── */
 
+#ifndef _WIN32
 int64_t az_sym(const char* name) { return (int64_t)dlsym(RTLD_DEFAULT, name); }
+#else
+#include <windows.h>
+#include <io.h>
+#include <direct.h>
+// Several portable game templates import this BSD function directly.
+uint32_t arc4random_uniform(uint32_t bound) {
+    if (bound < 2) return 0;
+    const uint32_t threshold = (0u - bound) % bound;
+    unsigned int sample;
+    do {
+        if (rand_s(&sample) != 0) abort();
+    } while (sample < threshold);
+    return sample % bound;
+}
+
+// Azora files use 64-bit offsets. The Windows CRT's long remains 32-bit.
+int64_t az_ftell(FILE *file) { return _ftelli64(file); }
+int az_fseek(FILE *file, int64_t offset, int mode) { return _fseeki64(file, offset, mode); }
+int az_mkdir(const char *path, int mode) { (void)mode; return _mkdir(path); }
+int64_t mmap(int64_t address, int64_t length, int protection, int flags, int fd, int64_t offset) {
+    if (address || offset || protection != 1 || flags != 2) return -1;
+    HANDLE map = CreateFileMappingW((HANDLE)_get_osfhandle(fd), NULL, PAGE_READONLY, 0, 0, NULL);
+    if (!map) return -1;
+    void *view = MapViewOfFile(map, FILE_MAP_READ, 0, 0, (SIZE_T)length);
+    CloseHandle(map);
+    return view ? (int64_t)view : -1;
+}
+int munmap(int64_t data, int64_t length) { (void)length; return UnmapViewOfFile((void*)data) ? 0 : -1; }
+#endif

@@ -37,13 +37,35 @@ if ! bash "$ENGINE_DIR/tools/build.sh" "$PROJECT" build > "$LOG" 2>&1; then
     tail -30 "$LOG"
     exit 1
 fi
-APP="$(basename "$PROJECT" | tr -cd '[:alnum:]_-')"
+APP="$(basename "$PROJECT" | LC_ALL=C tr -cd '[:alnum:]_-')"
+[ -n "$APP" ] || APP="app"
 if [ -f "$PROJECT/harness.env" ]; then
     while IFS= read -r line; do
         case "$line" in ''|'#'*) ;; *) export "$line" ;; esac
     done < "$PROJECT/harness.env"
 fi
-ACTUAL="$(cd "$PROJECT" && "./.azora-build/$APP" 2>&1 | grep -v '^azora-engine:\|^Material Fusion:\|^World Partition:')"
+BUILD="$PROJECT/.azora-build"
+case "$(uname -s)" in
+    Darwin) HOST=macos ;;
+    Linux) HOST=linux ;;
+    MINGW*|MSYS*|CYGWIN*) HOST=windows ;;
+esac
+TARGET="${AZORA_TARGET:-$HOST}"
+if [ "$HOST" != "$TARGET" ]; then
+    echo "Run the harness on the target desktop ($TARGET)." >&2
+    exit 1
+fi
+if [ "$TARGET" != macos ] || [ "${AZORA_RENDERER:-metal}" = vulkan ]; then
+    BUILD="$BUILD/vulkan-$TARGET"
+    if [ "$TARGET" = windows ]; then APP="$APP.exe"; fi
+fi
+export AZORA_SHADER_DIR="$BUILD/shaders"
+if ! OUTPUT="$(cd "$PROJECT" && "$BUILD/$APP" 2>&1)"; then
+    echo "FAIL $NAME (runtime)"
+    echo "$OUTPUT"
+    exit 1
+fi
+ACTUAL="$(printf '%s\n' "$OUTPUT" | tr -d '\r' | grep -Ev '^azora-engine:|^Material Fusion:|^World Partition:|^azora-vulkan: device ')"
 if [ "$ACTUAL" = "$(cat "$PROJECT/expected.txt")" ]; then
     echo "PASS $NAME"
 else

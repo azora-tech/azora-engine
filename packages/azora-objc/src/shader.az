@@ -43,3 +43,6 @@ func metalShaderLibrary(device: Long, path: String): Long {
     }
     return library
 }
+
+func shaderRelative(name: String): String = name + ".metallib"
+func loadShaderLibrary(device: Long, path: String): Long = metalShaderLibrary(device, path)

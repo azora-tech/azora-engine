@@ -8,7 +8,7 @@ import engine.gpu.draw
 import engine.gpu.meshfile
 import engine.io
 import engine.math.mat
-import engine.objc
+import engine.objc.device
 import engine.objc.shader
 import engine.platform
 import engine.scene
@@ -43,7 +43,7 @@ pack SkinPipeline {
 }
 
 impl SkinPipeline {
-    dtor .() { send0(self.handle, sel("release")) }
+    dtor .() { gfxRelease(self.handle) }
 }
 
 @Component
@@ -63,9 +63,9 @@ pack SkinAsset {
 
 impl SkinAsset {
     dtor .() {
-        send0(self.mesh, sel("release"))
-        send0(self.albedo, sel("release"))
-        send0(self.surface, sel("release"))
+        gfxRelease(self.mesh)
+        gfxRelease(self.albedo)
+        gfxRelease(self.surface)
     }
 }
 
@@ -97,7 +97,7 @@ func readSkin(app: App&, root: String, actor: SkinnedMesh&, key: String): SkinAs
         fin vertex = file.i32(header + (indexOffset as Int) + i * 4)
         if vertex < 0 || vertex >= vertices then return take asset
     }
-    asset.mesh = send3(asset.device, sel("newBufferWithBytes:length:options:"), file.data + (header as Long), size, 0)
+    asset.mesh = gfxUploadBuffer(asset.device, file.data + (header as Long), size, 0)
     asset.expressionVertices = animated
     asset.albedo = app.loadImage("${root}/${actor.texture}").texture
     if projectAssetPath(actor.surface) then asset.surface = app.loadImage("${root}/${actor.surface}").texture
@@ -163,8 +163,8 @@ impl App {
             if pipeline == 0 then return
             fin pose = skinPose(asset, actor.clip, actor.playhead)
             fin previous = if actor.transition < 1.0 then skinPose(asset, actor.previousClip, actor.previousPlayhead) else pose
-            send1(gpu.enc, sel("setRenderPipelineState:"), pipeline)
-            send1(gpu.enc, sel("setDepthStencilState:"), gpu.depthOn)
+            gfxSetRenderPipelineState(gpu.enc, pipeline)
+            gfxSetDepthStencilState(gpu.enc, gpu.depthOn)
             fin model = worldMatrix(world, entity)
             beginMeshCulling(gpu.enc, model)
             azCopy(gpu.scratch, gpu.viewProj, 64)
@@ -179,14 +179,14 @@ impl App {
             azPokeF32(gpu.scratch, 156, if asset.surface != 0 then 1.0 else 0.0)
             azCopy(gpu.scratch + 160, gpu.viewProj + 64, 12)
             azPokeF32(gpu.scratch, 172, gpu.ambient)
-            send3(gpu.enc, sel("setVertexBuffer:offset:atIndex:"), asset.mesh, 0, 0)
+            gfxSetVertexBuffer(gpu.enc, asset.mesh, 0, 0)
             fin owner = if actor.followParentPose then world.getParent(entity) else entity
             fin slots: Array<Long> = [pose.first,pose.next,previous.first,previous.next]
             fin buffer = if owner.isValid && storageLength<SkinJoint>(ensureStorage(world)) > 0 then
                 correctedPalettes(world,owner,asset.joints,gpu.device,asset.mesh,slots) else 0
             for slot: Int in 0..<4 {
                 fin offset = if buffer == 0 then slots[slot] else (slot as Long)*(asset.joints as Long)*64
-                send3(gpu.enc,sel("setVertexBuffer:offset:atIndex:"),if buffer == 0 then asset.mesh else buffer,offset,(slot as Long)+1)
+                gfxSetVertexBuffer(gpu.enc, if buffer == 0 then asset.mesh else buffer,offset,(slot as Long)+1)
             }
             fin count = if owner.isValid then packMorphs(world,owner,gpu.scratch+320) else 0
             if asset.expressionVertices > 0 {
@@ -196,16 +196,15 @@ impl App {
             else azPokeF32(gpu.scratch,188,0.0)
             azPokeF32(gpu.scratch,272,count as Double)
             azPokeF32(gpu.scratch,276,asset.expressionVertices as Double)
-            send3(gpu.enc,sel("setVertexBytes:length:atIndex:"),gpu.scratch,320,5)
-            send3(gpu.enc,sel("setVertexBytes:length:atIndex:"),gpu.scratch+320,if count == 0 then 48 else (count as Long)*48,6)
+            gfxSetVertexBytes(gpu.enc, gpu.scratch,320,5)
+            gfxSetVertexBytes(gpu.enc, gpu.scratch+320,if count == 0 then 48 else (count as Long)*48,6)
             fin expressions = if asset.expressionVertices > 0 then asset.paletteOffset+64 else 0
-            send3(gpu.enc,sel("setVertexBuffer:offset:atIndex:"),asset.mesh,expressions,7)
-            send3(gpu.enc, sel("setFragmentBytes:length:atIndex:"), gpu.scratch + 128, 144, 0)
-            send2(gpu.enc, sel("setFragmentTexture:atIndex:"), asset.albedo, 0)
-            send2(gpu.enc, sel("setFragmentTexture:atIndex:"), if asset.surface != 0 then asset.surface else asset.albedo, 1)
-            send5(gpu.enc, sel("drawIndexedPrimitives:indexCount:indexType:indexBuffer:indexBufferOffset:"),
-                3, asset.indexCount as Long, 1, asset.mesh, asset.indexOffset)
-            if buffer != 0 then send0(buffer,sel("release"))
+            gfxSetVertexBuffer(gpu.enc, asset.mesh,expressions,7)
+            gfxSetFragmentBytes(gpu.enc, gpu.scratch + 128, 144, 0)
+            gfxSetFragmentTexture(gpu.enc, asset.albedo, 0)
+            gfxSetFragmentTexture(gpu.enc, if asset.surface != 0 then asset.surface else asset.albedo, 1)
+            gfxDrawIndexed(gpu.enc, 3, asset.indexCount as Long, 1, asset.mesh, asset.indexOffset)
+            if buffer != 0 then gfxRelease(buffer)
             endMeshCulling(gpu.enc)
             gpu.mode = -1
             gpu.meshPipeline = 0
@@ -219,25 +218,25 @@ func compileSkinPipeline(device: Long): Long {
     azPoke64(diagnostic, 0, 0)
     fin library = shaderLibrary(device, "skinning")
     if library == 0 then return 0
-    defer { send0(library, sel("release")) }
-    fin vertex = send1(library, sel("newFunctionWithName:"), nsString("skinVertex"))
-    fin fragment = send1(library, sel("newFunctionWithName:"), nsString("skinFragment"))
-    fin descriptor = newObject("MTLRenderPipelineDescriptor")
+    defer { gfxRelease(library) }
+    fin vertex = gfxFunction(library, "skinVertex")
+    fin fragment = gfxFunction(library, "skinFragment")
+    fin descriptor = gfxRenderPipelineDescriptor()
     defer {
-        send0(vertex, sel("release"))
-        send0(fragment, sel("release"))
-        send0(descriptor, sel("release"))
+        gfxRelease(vertex)
+        gfxRelease(fragment)
+        gfxRelease(descriptor)
     }
     if vertex == 0 || fragment == 0 then return 0
-    send1(descriptor, sel("setVertexFunction:"), vertex)
-    send1(descriptor, sel("setFragmentFunction:"), fragment)
-    fin color = send1(send0(descriptor, sel("colorAttachments")), sel("objectAtIndexedSubscript:"), 0)
-    send1(color, sel("setPixelFormat:"), 80)
-    send1(descriptor, sel("setDepthAttachmentPixelFormat:"), 252)
-    fin pipeline = send2(device, sel("newRenderPipelineStateWithDescriptor:error:"), descriptor, diagnostic)
+    gfxSetVertexFunction(descriptor, vertex)
+    gfxSetFragmentFunction(descriptor, fragment)
+    fin color = gfxColor(descriptor, 0)
+    gfxSetPixelFormat(color, 80)
+    gfxSetDepthAttachmentPixelFormat(descriptor, 252)
+    fin pipeline = gfxRenderPipeline(device, descriptor, diagnostic)
     if pipeline == 0 {
         fin message = azPeek64(diagnostic, 0)
-        if message != 0 then println("Azora Skin: ${nsStringText(send0(message, sel("localizedDescription")))}")
+        if message != 0 then println("Azora Skin: ${gfxDiagnostic(message)}")
     }
     return pipeline
 }

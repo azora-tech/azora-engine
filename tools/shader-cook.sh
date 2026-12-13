@@ -36,7 +36,7 @@ trap 'rm -rf "$STAGE"' EXIT
 # libraries: an older one only made LLVM. Asked once per compiler binary, with
 # a one-entry shader; the answer is kept beside the libraries.
 NATIVE_SHADERS=0
-if [ -z "${AZORA_SHADER_COMPILER_BIN:-}" ] && [ -n "${AZORA_COMPILER_BIN:-}" ] && [ -x "$AZORA_COMPILER_BIN" ]; then
+if [[ " $TARGETS " == *" metallib "* ]] && [ -z "${AZORA_SHADER_COMPILER_BIN:-}" ] && [ -n "${AZORA_COMPILER_BIN:-}" ] && [ -x "$AZORA_COMPILER_BIN" ]; then
     NATIVE_PROBE="$OUTPUT/.native-metallib"
     if [ -f "$NATIVE_PROBE" ] && [ ! "$AZORA_COMPILER_BIN" -nt "$NATIVE_PROBE" ]; then
         NATIVE_SHADERS=1
@@ -86,7 +86,7 @@ fi
 COMPILER_STAMP="$0"
 if [ -n "${AZORA_SHADER_COMPILER_BIN:-}" ]; then
     COMPILER_STAMP="$AZORA_SHADER_COMPILER_BIN"
-elif [ "$NATIVE_SHADERS" = 1 ]; then
+elif [ -x "${AZORA_COMPILER_BIN:-}" ]; then
     COMPILER_STAMP="$AZORA_COMPILER_BIN"
 fi
 
@@ -216,6 +216,14 @@ cook() {
                     while IFS= read -r name; do
                         if [ -n "$name" ] && ! grep -Fxq "$name" "$STAGE/manifest"; then rm -f "$(dirname "$output")/$name"; fi
                     done < "$manifest"
+                fi
+                if [ "$target" = spv ]; then
+                    material_bindings "$source" "$STAGE/material.bindings"
+                    if [ -f "$STAGE/material.bindings" ]; then
+                        mv "$STAGE/material.bindings" "$manifest.bindings"
+                    else
+                        rm -f "$manifest.bindings"
+                    fi
                 fi
                 mv "$STAGE/manifest" "$manifest"
                 ;;

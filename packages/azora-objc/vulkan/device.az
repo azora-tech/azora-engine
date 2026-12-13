@@ -1,0 +1,93 @@
+// Vulkan implementation of the same handle and encoder contract as src/device.az.
+module engine.objc.device
+
+import engine.io
+
+func gfxDiagnostic(issue: Long): String = azCstring(issue, 0)
+
+bridge .C {
+    func gfxDevice(): Long
+    func gfxLayer(device: Long, scale: Double): Long
+    func gfxAutorelease(handle: Long): Long
+    func gfxBlitCommandEncoder(handle: Long): Long
+    func gfxColor(descriptor: Long, index: Long): Long
+    func gfxCommandBuffer(handle: Long): Long
+    func gfxCommit(handle: Long): Long
+    func gfxComputeCommandEncoder(handle: Long): Long
+    func gfxComputePipeline(handle: Long, function: Long, issue: Long): Long
+    func gfxContents(handle: Long): Long
+    func gfxCopyBuffer(encoder: Long, source: Long, from: Long, target: Long, into: Long, size: Long): Long
+    func gfxCopyTexture(handle: Long, source: Long, target: Long): Long
+    func gfxCreateBuffer(handle: Long, length: Long, options: Long): Long
+    func gfxCreateTexture(handle: Long, descriptor: Long): Long
+    func gfxDepthAttachment(handle: Long): Long
+    func gfxDepthState(handle: Long, descriptor: Long): Long
+    func gfxDepthStencilDescriptor(): Long
+    func gfxDispatch(handle: Long, groups: Long, threads: Long): Long
+    func gfxDraw(handle: Long, primitive: Long, start: Long, count: Long): Long
+    func gfxDrawIndexed(handle: Long, primitive: Long, count: Long, indexType: Long, indices: Long, offset: Long): Long
+    func gfxDrawInstanced(handle: Long, primitive: Long, start: Long, count: Long, instances: Long): Long
+    func gfxEndEncoding(handle: Long): Long
+    func gfxEndTime(handle: Long): Double
+    func gfxFillBuffer(handle: Long, buffer: Long, offset: Long, length: Long, value: Long): Long
+    func gfxFunction(library: Long, name: String): Long
+    func gfxHeight(handle: Long): Long
+    func gfxMipmaps(handle: Long, texture: Long): Long
+    func gfxNewCommandQueue(handle: Long): Long
+    func gfxPixelFormat(handle: Long): Long
+    func gfxRelease(handle: Long): Long
+    func gfxRenderEncoder(handle: Long, descriptor: Long): Long
+    func gfxRenderPassDescriptor(): Long
+    func gfxRenderPipeline(handle: Long, descriptor: Long, issue: Long): Long
+    func gfxRenderPipelineDescriptor(): Long
+    func gfxSamplerDescriptor(): Long
+    func gfxSamplerState(handle: Long, descriptor: Long): Long
+    func gfxSetBlendingEnabled(handle: Long, value: Long): Long
+    func gfxSetBuffer(handle: Long, buffer: Long, offset: Long, index: Long): Long
+    func gfxSetBytes(handle: Long, bytes: Long, length: Long, index: Long): Long
+    func gfxSetClearColor(handle: Long, red: Double, green: Double, blue: Double, alpha: Double): Long
+    func gfxSetClearDepth(handle: Long, value: Double): Long
+    func gfxSetComputePipelineState(handle: Long, value: Long): Long
+    func gfxSetComputeTexture(handle: Long, texture: Long, index: Long): Long
+    func gfxSetCullMode(handle: Long, value: Long): Long
+    func gfxSetDepth(handle: Long, value: Long): Long
+    func gfxSetDepthAttachmentPixelFormat(handle: Long, value: Long): Long
+    func gfxSetDepthCompareFunction(handle: Long, value: Long): Long
+    func gfxSetDepthStencilState(handle: Long, value: Long): Long
+    func gfxSetDepthWriteEnabled(handle: Long, value: Long): Long
+    func gfxSetDestinationAlphaBlendFactor(handle: Long, value: Long): Long
+    func gfxSetDestinationRGBBlendFactor(handle: Long, value: Long): Long
+    func gfxSetFragmentBuffer(handle: Long, buffer: Long, offset: Long, index: Long): Long
+    func gfxSetFragmentBytes(handle: Long, bytes: Long, length: Long, index: Long): Long
+    func gfxSetFragmentFunction(handle: Long, value: Long): Long
+    func gfxSetFragmentSamplerState(handle: Long, sampler: Long, index: Long): Long
+    func gfxSetFragmentTexture(handle: Long, texture: Long, index: Long): Long
+    func gfxSetFrontFacingWinding(handle: Long, value: Long): Long
+    func gfxSetHeight(handle: Long, value: Long): Long
+    func gfxSetLoadAction(handle: Long, value: Long): Long
+    func gfxSetMagFilter(handle: Long, value: Long): Long
+    func gfxSetMinFilter(handle: Long, value: Long): Long
+    func gfxSetMipmapLevelCount(handle: Long, value: Long): Long
+    func gfxSetPixelFormat(handle: Long, value: Long): Long
+    func gfxSetRenderPipelineState(handle: Long, value: Long): Long
+    func gfxSetScissorRect(handle: Long, x: Long, y: Long, width: Long, height: Long)
+    func gfxSetSourceAlphaBlendFactor(handle: Long, value: Long): Long
+    func gfxSetSourceRGBBlendFactor(handle: Long, value: Long): Long
+    func gfxSetStorageMode(handle: Long, value: Long): Long
+    func gfxSetStoreAction(handle: Long, value: Long): Long
+    func gfxSetTexture(handle: Long, value: Long): Long
+    func gfxSetTextureType(handle: Long, value: Long): Long
+    func gfxSetUsage(handle: Long, value: Long): Long
+    func gfxSetVertexBuffer(handle: Long, buffer: Long, offset: Long, index: Long): Long
+    func gfxSetVertexBytes(handle: Long, bytes: Long, length: Long, index: Long): Long
+    func gfxSetVertexFunction(handle: Long, value: Long): Long
+    func gfxSetVertexTexture(handle: Long, texture: Long, index: Long): Long
+    func gfxSetWidth(handle: Long, value: Long): Long
+    func gfxStartTime(handle: Long): Double
+    func gfxTexture2D(format: Long, width: Long, height: Long, mipmapped: Long): Long
+    func gfxTextureDescriptor(): Long
+    func gfxUploadBuffer(handle: Long, bytes: Long, length: Long, options: Long): Long
+    func gfxUploadRegion(handle: Long, x: Long, y: Long, z: Long, width: Long, height: Long, depth: Long, mip: Long, bytes: Long, pitch: Long): Long
+    func gfxWaitUntilCompleted(handle: Long): Long
+    func gfxWidth(handle: Long): Long
+}

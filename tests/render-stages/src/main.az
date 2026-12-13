@@ -80,7 +80,14 @@ func checkStages(frame: Game!, traces: @query [Trace!]) {
                 absValue(seenView.eyeX - eye.x) + absValue(seenView.eyeY - eye.y) + absValue(seenView.eyeZ - eye.z) < 0.0001 &&
                 seenView.near > 0.0 && seenView.far > seenView.near && seenView.tangent > 0.0)
             report("viewFollowsDrawable", seenView.fullWidth as Long == frame.window.gpu.depthW && seenView.fullHeight as Long == frame.window.gpu.depthH)
-            report("phasePredicate", phaseHasSystems(systemPlan(), .RenderVolumes) && !phaseHasSystems(systemPlan(), .FixedUpdate))
+            // Imported packages can register FixedUpdate systems. Test the
+            // predicate on a local plan before and after disabling its stage.
+            var plan = systemPlan()
+            fin active = phaseHasSystems(plan, .RenderVolumes)
+            for i: Int in 0..<plan.count {
+                if plan.systems[i].phase == .RenderVolumes then plan.systems[i].enabled = false
+            }
+            report("phasePredicate", active && !phaseHasSystems(plan, .RenderVolumes))
             // The rest of the run draws without temporal upscaling.
             frame.window.gpu.upscale = false
         }

@@ -68,6 +68,20 @@ esac
 
 PROJECT_DIR="$(cd "$PROJECT_DIR" && pwd)"
 BUILD_DIR="$PROJECT_DIR/.azora-build"
+case "$(uname -s)" in
+    Darwin) HOST=macos ;;
+    Linux) HOST=linux ;;
+    MINGW*|MSYS*|CYGWIN*) HOST=windows ;;
+    *) echo "Unsupported build host" >&2; exit 1 ;;
+esac
+TARGET="${AZORA_TARGET:-$HOST}"
+if [ "$TARGET" = macos ]; then DEFAULT_RENDERER=metal; else DEFAULT_RENDERER=vulkan; fi
+RENDERER="${AZORA_RENDERER:-$DEFAULT_RENDERER}"
+case "$RENDERER:$TARGET" in
+    metal:macos) ;;
+    vulkan:linux|vulkan:windows|vulkan:android|vulkan:macos) BUILD_DIR="$BUILD_DIR/vulkan-$TARGET" ;;
+    *) echo "Unsupported renderer/target: $RENDERER/$TARGET" >&2; exit 2 ;;
+esac
 SRC_DIR="$BUILD_DIR/src"
 
 # ── Locate clang ─────────────────────────────────────────────────────────
@@ -87,9 +101,10 @@ find_clang() {
     echo ""
 }
 
-CLANG_BIN="$(find_clang)"
-if [ -z "$CLANG_BIN" ]; then
-    echo "error: clang is required (install the Xcode Command Line Tools: xcode-select --install)." >&2
+CLANG_BIN=""
+if [ "$TARGET" != android ]; then CLANG_BIN="$(find_clang)"; fi
+if [ -z "$CLANG_BIN" ] && [ "$TARGET" != android ]; then
+    echo "error: install clang or set AZORA_CLANG." >&2
     exit 1
 fi
 
@@ -125,6 +140,9 @@ while IFS=$'\t' read -r kind a b; do
         STAGE)
             mkdir -p "$SRC_DIR/$b"
             cp "$a/"*.az "$SRC_DIR/$b/" 2>/dev/null || true
+            if [ "$RENDERER" = vulkan ] && [ -d "$a/../vulkan" ]; then
+                cp "$a/../vulkan/"*.az "$SRC_DIR/$b/"
+            fi
             PACKAGE_DIRS="${PACKAGE_DIRS:+$PACKAGE_DIRS,}$b"
             ;;
         SOURCE)
@@ -156,9 +174,14 @@ if [ "$ACTION" = "inspect" ]; then
     exec "${AZORA_COMPILER_BIN:?select a native compiler}" analyze "$ENTRY_SOURCE"
 fi
 
-APP_NAME="$(basename "$PROJECT_DIR" | tr -cd '[:alnum:]_-')"
+# Use a stable ASCII executable name regardless of the shell's locale.
+APP_NAME="$(basename "$PROJECT_DIR" | LC_ALL=C tr -cd '[:alnum:]_-')"
 [ -n "$APP_NAME" ] || APP_NAME="app"
 
+if [ "$RENDERER" = vulkan ] && [ "$ACTION" != check ]; then
+    export LIB_DIR PROJECT_DIR BUILD_DIR APP_NAME ENTRY_SOURCE ACTION CLANG_BIN TARGET HOST
+    exec bash "$LIB_DIR/tools/build-vulkan.sh"
+fi
 COMPILER_ARGS=(compile llvm "$ENTRY_SOURCE")
 OUTPUT_FILE="$BUILD_DIR/$APP_NAME.ll"
 # A development build's program comes as parts: AZORA_BUILD_PARTS function
@@ -304,7 +327,7 @@ OS="$(uname -s)"
 case "$OS" in
     Darwin) NATIVE_DIR="$LIB_DIR/native/macos" ;;
     *)
-        echo "error: only macOS is supported right now (Vulkan backend planned)." >&2
+        echo "error: building Metal requires macOS." >&2
         exit 1
         ;;
 esac
@@ -457,16 +480,23 @@ PLIST
     # once. The bundle is opened, then its process is waited for here, so a
     # run lasts as long as the game. Why LaunchServices refused, if it did,
     # goes to the log with the game's own output.
-    EXECUTABLE="$(cd "$BUNDLE/Contents/MacOS" && pwd -P)/$APP_NAME"
+    EXECUTABLE="$BUNDLE/Contents/MacOS/$APP_NAME"
     if ! /usr/bin/open -n -F "${ENVIRONMENT[@]}" --stdout "$LOG" --stderr "$LOG" "$BUNDLE" 2>>"$LOG"; then
         cat "$LOG"
         export AZORA_WORKING_DIRECTORY="$PROJECT_DIR"
         exec "$EXECUTABLE"
     fi
     GAME=""
+    SUFFIX="/$APP_NAME.app/Contents/MacOS/$APP_NAME"
     for _ in $(seq 1 100); do
-        for pid in $(pgrep -f "$APP_NAME.app/Contents/MacOS/$APP_NAME"); do
-            [ "$(ps -o command= -p "$pid" 2>/dev/null | cut -d' ' -f1)" = "$EXECUTABLE" ] && GAME="$pid"
+        for pid in $(pgrep -f "$SUFFIX"); do
+            # Keep spaces in the project path, strip any launch arguments,
+            # and compare files: macOS may decompose accents in argv[0].
+            command_line="$(ps -ww -o command= -p "$pid" 2>/dev/null)" || continue
+            case "$command_line" in
+                /*"$SUFFIX "*) command_line="${command_line%%"$SUFFIX "*}$SUFFIX" ;;
+            esac
+            if [[ "$command_line" -ef "$EXECUTABLE" ]]; then GAME="$pid"; break; fi
         done
         [ -n "$GAME" ] && break
         sleep 0.1

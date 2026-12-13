@@ -37,7 +37,7 @@ import engine.gpu.draw
 import engine.io
 import engine.math
 import engine.math.mat
-import engine.objc
+import engine.objc.device
 import engine.platform
 import engine.scene
 import engine.scene.terrain
@@ -174,13 +174,12 @@ func tendShore(gpu: AzGpu&, world: World!, tier: ShoreLevel!, level: Double, len
 /** Writes [tier]'s finished data into its texture (made the first time): depth, distance, travel time, 0 per texel. */
 func writeShoreTexture(gpu: AzGpu&, tier: ShoreLevel!) {
     fin n = tier.texels
-    fin descriptor = send4(cls("MTLTextureDescriptor"), sel("texture2DDescriptorWithPixelFormat:width:height:mipmapped:"),
-        125, n as Long, n as Long, 0)
-    fin texture = send1(gpu.device, sel("newTextureWithDescriptor:"), descriptor)
+    fin descriptor = gfxTexture2D(125, n as Long, n as Long, 0)
+    fin texture = gfxCreateTexture(gpu.device, descriptor)
     fin bytes = azAlloc((n * n * 16) as Long)
     defer { azFree(bytes) }
     if texture == 0 || bytes == 0 {
-        if texture != 0 then send0(texture, sel("release"))
+        if texture != 0 then gfxRelease(texture)
         tier.ready = false
         return
     }
@@ -190,8 +189,8 @@ func writeShoreTexture(gpu: AzGpu&, tier: ShoreLevel!) {
         azPokeF32(bytes, (at * 16 + 8) as Long, tier.travel[at])
         azPokeF32(bytes, (at * 16 + 12) as Long, 0.0)
     }
-    azSendRegion(texture, sel("replaceRegion:mipmapLevel:withBytes:bytesPerRow:"), 0, 0, 0, n as Long, n as Long, 1, 0, bytes, (n * 16) as Long)
-    if tier.texture != 0 then send0(tier.texture, sel("release"))
+    gfxUploadRegion(texture, 0, 0, 0, n as Long, n as Long, 1, 0, bytes, (n * 16) as Long)
+    if tier.texture != 0 then gfxRelease(tier.texture)
     tier.texture = texture
 }
 
@@ -302,8 +301,8 @@ func captureOceanReflection(app: App!, programs: WaterGpu!): Bool {
     fin height = gpu.scenePass.height
     if programs.reflectionWidth != width || programs.reflectionHeight != height ||
         programs.reflectionColor == 0 || programs.reflectionDepth == 0 {
-        if programs.reflectionColor != 0 then send0(programs.reflectionColor, sel("release"))
-        if programs.reflectionDepth != 0 then send0(programs.reflectionDepth, sel("release"))
+        if programs.reflectionColor != 0 then gfxRelease(programs.reflectionColor)
+        if programs.reflectionDepth != 0 then gfxRelease(programs.reflectionDepth)
         programs.reflectionColor = sceneTexture(gpu.device, 80, width, height)
         programs.reflectionDepth = sceneTexture(gpu.device, 252, width, height)
         programs.reflectionWidth = width
@@ -311,10 +310,10 @@ func captureOceanReflection(app: App!, programs: WaterGpu!): Bool {
     }
     if programs.reflectionColor == 0 || programs.reflectionDepth == 0 then return false
     app.suspendScenePass()
-    fin blit = send0(gpu.cmd, sel("blitCommandEncoder"))
-    send2(blit, sel("copyFromTexture:toTexture:"), gpu.scenePass.color, programs.reflectionColor)
-    send2(blit, sel("copyFromTexture:toTexture:"), gpu.scenePass.depth, programs.reflectionDepth)
-    send0(blit, sel("endEncoding"))
+    fin blit = gfxBlitCommandEncoder(gpu.cmd)
+    gfxCopyTexture(blit, gpu.scenePass.color, programs.reflectionColor)
+    gfxCopyTexture(blit, gpu.scenePass.depth, programs.reflectionDepth)
+    gfxEndEncoding(blit)
     app.resumeScenePass()
     app.setScissor(gpu.scenePass.rectX, gpu.scenePass.rectY, gpu.scenePass.rectWidth, gpu.scenePass.rectHeight)
     programs.reflectionFrame = gpu.scenePass.frame
@@ -342,19 +341,19 @@ func drawOcean(app: App!, world: World!, view: SceneView&, entity: Entity, ocean
     fin behind = eye.y > surface.height && captureOceanReflection(app, programs)
     fin reflecting = behind && gpu.reflectWater && optics.reflection > 0.0
 
-    send1(gpu.enc, sel("setRenderPipelineState:"), programs.ocean)
-    send1(gpu.enc, sel("setDepthStencilState:"), gpu.depthOn)
+    gfxSetRenderPipelineState(gpu.enc, programs.ocean)
+    gfxSetDepthStencilState(gpu.enc, gpu.depthOn)
     app.writeSceneUniforms(gpu.scratch, mat4Identity(), optics.scatter.r, optics.scatter.g, optics.scatter.b)
-    send3(gpu.enc, sel("setVertexBytes:length:atIndex:"), gpu.scratch, sceneUniformBytes, 1)
-    send3(gpu.enc, sel("setFragmentBytes:length:atIndex:"), gpu.scratch, sceneUniformBytes, 1)
+    gfxSetVertexBytes(gpu.enc, gpu.scratch, sceneUniformBytes, 1)
+    gfxSetFragmentBytes(gpu.enc, gpu.scratch, sceneUniformBytes, 1)
     app.bindSceneLighting()
     fin block = gpu.scratch + 256
     // The sea this frame (simulated by `simulateSeas`), or still water without one; the ground from `mapOceanShores`.
     fin hasSea = pokeOceanBody(block, world, entity, view.time, eye.y - surface.height)
     azPokeF32(block, 24, if reflecting then 1.0 else 0.0)
     azPokeF32(block, 28, if behind then 1.0 else 0.0)
-    send3(gpu.enc, sel("setVertexBytes:length:atIndex:"), block, oceanUniformBytes, 7)
-    send3(gpu.enc, sel("setFragmentBytes:length:atIndex:"), block, oceanUniformBytes, 7)
+    gfxSetVertexBytes(gpu.enc, block, oceanUniformBytes, 7)
+    gfxSetFragmentBytes(gpu.enc, block, oceanUniformBytes, 7)
     fin reflection = gpu.scratch + 576
     if behind {
         pokeMat4(reflection, 0, mat4Inverse(gpu.scenePass.jittered))
@@ -364,25 +363,25 @@ func drawOcean(app: App!, world: World!, view: SceneView&, entity: Entity, ocean
             (gpu.scenePass.rectX + gpu.scenePass.rectWidth) / width,
             (gpu.scenePass.rectY + gpu.scenePass.rectHeight) / height)
     }
-    send3(gpu.enc, sel("setFragmentBytes:length:atIndex:"), reflection, reflectionUniformBytes, 9)
+    gfxSetFragmentBytes(gpu.enc, reflection, reflectionUniformBytes, 9)
     fin cuts = gpu.scratch + 1024
     fin cutCount = pokeWaterExclusions(cuts, world)
-    send3(gpu.enc, sel("setFragmentBytes:length:atIndex:"), cuts, (16 + (if cutCount > 0 then cutCount else 1) * 64) as Long, 10)
-    send2(gpu.enc, sel("setFragmentTexture:atIndex:"), if behind then programs.reflectionColor else programs.still, 10)
-    send2(gpu.enc, sel("setFragmentTexture:atIndex:"), if behind then programs.reflectionDepth else gpu.detailMap, 11)
+    gfxSetFragmentBytes(gpu.enc, cuts, (16 + (if cutCount > 0 then cutCount else 1) * 64) as Long, 10)
+    gfxSetFragmentTexture(gpu.enc, if behind then programs.reflectionColor else programs.still, 10)
+    gfxSetFragmentTexture(gpu.enc, if behind then programs.reflectionDepth else gpu.detailMap, 11)
     let sims = ensureStorage<SeaGpu>(world)
     fin simAt = storageIndexOf<SeaGpu>(sims, entity)
     for c: Int in 0..<waveCascades {
         fin displacement = if hasSea then sims.values[simAt].cascades[c].displacement else programs.still
         fin slopes = if hasSea then sims.values[simAt].cascades[c].slopes else programs.still
         fin foamMap = if hasSea then latestFoam(sims.values[simAt], c) else programs.still
-        send2(gpu.enc, sel("setVertexTexture:atIndex:"), displacement, c as Long)
-        send2(gpu.enc, sel("setFragmentTexture:atIndex:"), slopes, (3 + c) as Long)
-        send2(gpu.enc, sel("setFragmentTexture:atIndex:"), foamMap, (6 + c) as Long)
+        gfxSetVertexTexture(gpu.enc, displacement, c as Long)
+        gfxSetFragmentTexture(gpu.enc, slopes, (3 + c) as Long)
+        gfxSetFragmentTexture(gpu.enc, foamMap, (6 + c) as Long)
     }
     fin shoreMap = if shore.near.texture != 0 then shore.near.texture else programs.still
-    send2(gpu.enc, sel("setVertexTexture:atIndex:"), shoreMap, 9)
-    send2(gpu.enc, sel("setFragmentTexture:atIndex:"), shoreMap, 9)
+    gfxSetVertexTexture(gpu.enc, shoreMap, 9)
+    gfxSetFragmentTexture(gpu.enc, shoreMap, 9)
     // Keep the same world grid at every eye height. Only the ring coverage follows the eye.
     fin cells = ((waveClamp(ocean.cells as Double, 16.0, 256.0) as Int) / 4) * 4
     fin base = waveClamp(ocean.detail, 0.05, 4.0)
@@ -405,8 +404,8 @@ func drawOcean(app: App!, world: World!, view: SceneView&, entity: Entity, ocean
         fin morphStart = if l + 1 < rings then ((cells / 2) as Double) - ((cells / 8) as Double) else 1000000.0
         pokeFour(ring, 0, centerX, centerZ, size, cells as Double)
         pokeFour(ring, 16, holeX, holeZ, morphStart, ((cells / 8) as Double) - 1.0)
-        send3(gpu.enc, sel("setVertexBytes:length:atIndex:"), ring, ringUniformBytes, 8)
-        send3(gpu.enc, sel("drawPrimitives:vertexStart:vertexCount:"), 3, 0, (cells * cells * 6) as Long)
+        gfxSetVertexBytes(gpu.enc, ring, ringUniformBytes, 8)
+        gfxDraw(gpu.enc, 3, 0, (cells * cells * 6) as Long)
     }
     gpu.mode = -1
     gpu.meshPipeline = 0

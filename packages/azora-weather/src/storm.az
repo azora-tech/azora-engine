@@ -7,7 +7,7 @@ import engine.ecs
 import engine.gpu
 import engine.io
 import engine.math
-import engine.objc
+import engine.objc.device
 import engine.objc.shader
 import engine.audio.dsp
 import engine.render.scene
@@ -75,8 +75,8 @@ impl AetherStorm {
         if self.envelopes != 0 then azFree(self.envelopes)
         if self.bus != 0 then azFree(self.bus)
         if self.block != 0 then azFree(self.block)
-        if self.segments != 0 then send0(self.segments, sel("release"))
-        if self.boltPipeline != 0 then send0(self.boltPipeline, sel("release"))
+        if self.segments != 0 then gfxRelease(self.segments)
+        if self.boltPipeline != 0 then gfxRelease(self.boltPipeline)
         self.echo.release()
     }
 }
@@ -84,28 +84,28 @@ impl AetherStorm {
 func stormPipeline(device: Long): Long {
     fin library = shaderLibrary(device, "storm")
     if library == 0 then return 0
-    defer { send0(library, sel("release")) }
-    fin vertexStage = send1(library, sel("newFunctionWithName:"), nsString("boltVertex"))
-    fin fragmentStage = send1(library, sel("newFunctionWithName:"), nsString("boltFragment"))
+    defer { gfxRelease(library) }
+    fin vertexStage = gfxFunction(library, "boltVertex")
+    fin fragmentStage = gfxFunction(library, "boltFragment")
     defer {
-        if vertexStage != 0 then send0(vertexStage, sel("release"))
-        if fragmentStage != 0 then send0(fragmentStage, sel("release"))
+        if vertexStage != 0 then gfxRelease(vertexStage)
+        if fragmentStage != 0 then gfxRelease(fragmentStage)
     }
     if vertexStage == 0 || fragmentStage == 0 then return 0
-    fin descriptor = newObject("MTLRenderPipelineDescriptor")
-    defer { send0(descriptor, sel("release")) }
-    send1(descriptor, sel("setVertexFunction:"), vertexStage)
-    send1(descriptor, sel("setFragmentFunction:"), fragmentStage)
-    fin color = send1(send0(descriptor, sel("colorAttachments")), sel("objectAtIndexedSubscript:"), 0)
-    send1(color, sel("setPixelFormat:"), 80)
-    send1(color, sel("setBlendingEnabled:"), 1)
+    fin descriptor = gfxRenderPipelineDescriptor()
+    defer { gfxRelease(descriptor) }
+    gfxSetVertexFunction(descriptor, vertexStage)
+    gfxSetFragmentFunction(descriptor, fragmentStage)
+    fin color = gfxColor(descriptor, 0)
+    gfxSetPixelFormat(color, 80)
+    gfxSetBlendingEnabled(color, 1)
     // Light added to what is there.
-    send1(color, sel("setSourceRGBBlendFactor:"), 1)
-    send1(color, sel("setDestinationRGBBlendFactor:"), 1)
-    send1(color, sel("setSourceAlphaBlendFactor:"), 0)
-    send1(color, sel("setDestinationAlphaBlendFactor:"), 1)
-    send1(descriptor, sel("setDepthAttachmentPixelFormat:"), 252)
-    return send2(device, sel("newRenderPipelineStateWithDescriptor:error:"), descriptor, 0)
+    gfxSetSourceRGBBlendFactor(color, 1)
+    gfxSetDestinationRGBBlendFactor(color, 1)
+    gfxSetSourceAlphaBlendFactor(color, 0)
+    gfxSetDestinationAlphaBlendFactor(color, 1)
+    gfxSetDepthAttachmentPixelFormat(descriptor, 252)
+    return gfxRenderPipeline(device, descriptor, 0)
 }
 
 func aetherStorm(device: Long, rate: Double): AetherStorm {
@@ -115,7 +115,7 @@ func aetherStorm(device: Long, rate: Double): AetherStorm {
     storm.envelopes = sampleBuffer(strikeSlots * thunderBins)
     storm.bus = sampleBuffer(24000 * 2)
     storm.block = azAlloc(128)
-    storm.segments = send2(device, sel("newBufferWithLength:options:"), (strikeSlots as Long) * (boltSegments as Long) * segmentBytes, 0)
+    storm.segments = gfxCreateBuffer(device, (strikeSlots as Long) * (boltSegments as Long) * segmentBytes, 0)
     storm.boltPipeline = stormPipeline(device)
     storm.echo = reverb(rate)
     storm.ready = storm.segments != 0 && storm.boltPipeline != 0
@@ -130,7 +130,7 @@ func stormRandom(storm: AetherStorm!): Double = (storm.random.white() + 1.0) * 0
 /** Writes segment [index] of [slot]: from (ax, ay, az) to (bx, by, bz), [width] metres wide, [glow] bright. */
 func writeSegment(storm: AetherStorm&, slot: Int, index: Int, ax: Double, ay: Double, az: Double, bx: Double, yb: Double, bz: Double,
                   width: Double, glow: Double) {
-    fin at = send0(storm.segments, sel("contents")) + ((slot * boltSegments + index) as Long) * segmentBytes
+    fin at = gfxContents(storm.segments) + ((slot * boltSegments + index) as Long) * segmentBytes
     azPokeF32(at, 0, ax)
     azPokeF32(at, 4, ay)
     azPokeF32(at, 8, az)
@@ -247,7 +247,7 @@ func strike(storm: AetherStorm!, now: Double, ex: Double, ez: Double, base: Doub
     // The thunder: every segment's shock wave arriving at its own distance.
     var nearest: Double = 1000000000.0
     for i: Int in 0..<count {
-        fin at = send0(storm.segments, sel("contents")) + ((slot * boltSegments + i) as Long) * segmentBytes
+        fin at = gfxContents(storm.segments) + ((slot * boltSegments + i) as Long) * segmentBytes
         fin mx = (peekFloat32(at, 0) + peekFloat32(at, 16)) * 0.5 - ex
         fin my = (peekFloat32(at, 4) + peekFloat32(at, 20)) * 0.5 - eyeY
         fin mz = (peekFloat32(at, 8) + peekFloat32(at, 24)) * 0.5 - ez
@@ -257,7 +257,7 @@ func strike(storm: AetherStorm!, now: Double, ex: Double, ez: Double, base: Doub
     fin bins = storm.envelopes + ((slot * thunderBins) as Long) * 8
     for b: Int in 0..<thunderBins then azPokeF64(bins, (b as Long) * 8, 0.0)
     for i: Int in 0..<count {
-        fin at = send0(storm.segments, sel("contents")) + ((slot * boltSegments + i) as Long) * segmentBytes
+        fin at = gfxContents(storm.segments) + ((slot * boltSegments + i) as Long) * segmentBytes
         fin ax = peekFloat32(at, 0)
         fin ay = peekFloat32(at, 4)
         fin az = peekFloat32(at, 8)
@@ -415,13 +415,13 @@ func drawAetherBolts(app: App!, view: SceneView&, skies: @query [AetherSky&, Aet
                     pokeVector(storm.block, 64, view.fullWidth as Double, view.fullHeight as Double, view.width as Double,
                         view.height as Double)
                     pokeVector(storm.block, 80, focal, glow, view.near, view.far)
-                    send1(encoder, sel("setRenderPipelineState:"), storm.boltPipeline)
-                    send1(encoder, sel("setDepthStencilState:"), app.gpu.depthOff)
-                    send3(encoder, sel("setVertexBuffer:offset:atIndex:"), storm.segments, ((s * boltSegments) as Long) * segmentBytes, 0)
-                    send3(encoder, sel("setVertexBytes:length:atIndex:"), storm.block, 96, 1)
-                    send3(encoder, sel("setFragmentBytes:length:atIndex:"), storm.block, 96, 1)
-                    send2(encoder, sel("setFragmentTexture:atIndex:"), view.depth, 0)
-                    send4(encoder, sel("drawPrimitives:vertexStart:vertexCount:instanceCount:"), 4, 0, 4, field(storm, s, 12) as Long)
+                    gfxSetRenderPipelineState(encoder, storm.boltPipeline)
+                    gfxSetDepthStencilState(encoder, app.gpu.depthOff)
+                    gfxSetVertexBuffer(encoder, storm.segments, ((s * boltSegments) as Long) * segmentBytes, 0)
+                    gfxSetVertexBytes(encoder, storm.block, 96, 1)
+                    gfxSetFragmentBytes(encoder, storm.block, 96, 1)
+                    gfxSetFragmentTexture(encoder, view.depth, 0)
+                    gfxDrawInstanced(encoder, 4, 0, 4, field(storm, s, 12) as Long)
                 }
             }
         }

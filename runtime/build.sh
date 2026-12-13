@@ -45,7 +45,7 @@ case "$OS" in
         echo "→ $OUT_DIR/libazora_runtime.dylib"
         ;;
     *)
-        echo "azora-engine runtime: building FFI shim ($OS) — platform renderer (Vulkan) planned"
+        echo "azora-engine runtime: building FFI shim ($OS)"
         "$CC" -O2 -shared -fPIC \
             "$SCRIPT_DIR/src/ffi/az_ffi.c" \
             -lm \

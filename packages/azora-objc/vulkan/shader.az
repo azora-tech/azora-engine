@@ -1,0 +1,17 @@
+module engine.objc.shader
+
+import std.os::{envVar}
+
+bridge .C {
+    func loadShaderLibrary(device: Long, path: String): Long
+}
+
+func shaderFolder(): String {
+    fin chosen = envVar("AZORA_SHADER_DIR")
+    return if chosen != "" then chosen else "shaders"
+}
+
+func shaderRelative(name: String): String = "spirv/" + name + ".spv.stamp"
+
+func shaderLibrary(device: Long, name: String): Long =
+    loadShaderLibrary(device, shaderFolder() + "/" + shaderRelative(name))

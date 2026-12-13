@@ -27,7 +27,6 @@ module engine.audio.dsp
 
 import std.math
 import engine.io
-import engine.objc
 import std.string
 import std.char
 
@@ -104,8 +103,7 @@ func pokeSample16(bytes: Long, offset: Long, value: Double) {
 
 /** Writes [count] bytes to the file at [path], replacing it. */
 func saveBytes(bytes: Long, count: Int, path: String): Bool {
-    fin data = send2(cls("NSData"), sel("dataWithBytes:length:"), bytes, count as Long)
-    return (send2(data, sel("writeToFile:atomically:"), nsString(path), 1) & 255) != 0
+    return writeBinaryFile(path, bytes, count as Long)
 }
 
 /** Writes [frames] interleaved stereo samples as a 16-bit PCM WAV file. */

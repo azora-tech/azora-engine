@@ -1,10 +1,9 @@
 # Azora Engine
 
-A native game engine & app framework written in the **Azora language** —
-including its platform layer and Metal renderer. Engine and application code
-compile to machine code through the Azora compiler's LLVM backend; browser
-projects run task-owned loops through Engine WASM and use Azora-provided WebGL shaders. The OS is
-driven directly from Azora via the Objective-C runtime and C framework APIs.
+A native game engine and app framework written in **Azora**. The LLVM
+backend compiles the game and engine to native code. macOS defaults to Metal.
+Windows, Linux and Android use Vulkan. Browser projects use Engine WASM and
+Azora-provided WebGL shaders.
 
 The engine is a **Bevy-style workspace of packages** (crates). Every subsystem is
 its own package under `packages/`, each with a `package.azon` manifest declaring
@@ -16,28 +15,26 @@ re-exports them all, so a game just writes `import engine`.
 │  your project (src/*.az)     import engine        │
 │                                                   │
 │  packages/azora-engine  (facade + DefaultPlugins) │   Azora language
-│  packages/azora-app     Plugin / GameSystem / App │   (all of it)
+│  packages/azora-app     Plugin / GameSystem / App │
 │    ├─ azora-core/ecs/jobs   ECS, jobs, decorators │
-│    ├─ azora-platform/       Cocoa window + events │
-│    ├─ azora-gpu/            Metal pipelines, text │
-│    ├─ azora-objc/           objc_msgSend FFI      │
+│    ├─ azora-platform/       Window, events, input │
+│    ├─ azora-gpu/            Render passes, text   │
+│    ├─ azora-objc/           Device bindings       │
 │    └─ azora-math/ui/render/shaders/input/…        │
 ├──────────────────────────────────────────────────┤
 │  azpm resolves .azon → azora compiler → LLVM IR   │
 │                       → clang → native binary     │
 ├──────────────────────────────────────────────────┤
-│  libazora_runtime — ~150-line C ABI shim only:    │
-│  msgSend trampolines (double/struct shapes),      │
-│  raw memory peek/poke, dlsym                       │
+│  Native bindings and memory access               │
+│  Metal via Objective-C or Vulkan via C           │
 └──────────────────────────────────────────────────┘
 ```
 
-There is **no platform logic in native code**: windows, event pumping, Metal
-device/pipelines/draw calls and CoreText text rasterization are Azora source
-(`bridge C` + `objc_msgSend`). The FFI shim (`runtime/src/ffi/az_ffi.c`)
-exists because arm64 requires exact C function types for objc_msgSend
-signatures involving doubles or by-value structs. Vulkan (a plain C API) will
-bind the same way for Windows/Linux.
+The same Azora code schedules render passes, submits geometry and particles,
+and binds materials on both native backends. During staging, the Vulkan
+build overlays package files from `vulkan/` onto `src/`. The Metal bindings
+use Objective-C and CoreText. The Vulkan driver in `runtime/src/vulkan/`
+uses SDL2 on desktop and NativeActivity on Android.
 
 English speech synthesis uses [Flite 2.2](runtime/voice/README.md), built offline as a separate static library. The adapter returns PCM and phoneme data. The Azora audio mixer controls playback and Life Forge maps those phonemes to mouth shapes.
 
@@ -48,19 +45,77 @@ English speech synthesis uses [Flite 2.2](runtime/voice/README.md), built offlin
 | `workspace.azon`           | Package workspace manifest (members, version)               |
 | `packages/azora-engine/`   | Facade: re-exports every package + `DefaultPlugins`         |
 | `packages/azora-app/`      | `Plugin` / `PluginGroup` / `GameSystem` specs + the `Engine` builder |
-| `packages/azora-platform/` | Cocoa window, event pump, input, frame lifecycle            |
-| `packages/azora-gpu/`      | Metal device/pipelines/draw + CoreText text                 |
+| `packages/azora-platform/` | Window, event pump, input, frame lifecycle            |
+| `packages/azora-gpu/`      | Shared GPU resources, render passes, drawing and text                 |
 | `packages/azora-render/`   | Cameras, meshes, materials, render queues (+ WebGL)         |
 | `packages/azora-{ui,input,audio,physics,ecs,jobs}/` | UI/text, input, audio, physics, ECS, jobs |
 | `packages/azora-{objc,math,shaders,core}/` | objc FFI, math, shader sources, ECS/decorator core |
 | `packages/<pkg>/package.azon` | Per-package manifest: dependencies + native frameworks   |
-| `runtime/`                 | FFI plumbing shim and the offline speech library                       |
+| `runtime/`                 | Native bindings, Vulkan driver and offline speech library                       |
 | `templates/*`              | Project templates (app, game, tetris, runner, …)            |
 | `tools/azpm.py`            | Package resolver: reads `.azon`, computes the dep closure + link set |
 | `tools/azon.py`            | AZON (Azora Object Notation) reader used by azpm            |
 | `tools/build.sh`           | Compiles+links a project to a native executable (via azpm)  |
 | `tools/package.sh`         | Assembles the installable library bundle (`dist/*.azlib`)   |
 | `library.json`             | Library manifest read by Azora Studio (templates + variants)|
+
+## Native rendering
+
+Use Bash, Python 3, a current Azora compiler with LLVM and shader support, and
+its matching standard library. If needed, set `AZORA_COMPILER_BIN` and
+`AZORA_STDLIB` to absolute paths. From the engine root, run
+
+```sh
+bash tools/build.sh templates/third-person run
+```
+
+- **Linux and Windows x64** require Clang, pkg-config packages `sdl2` (2.0.18+)
+  and `vulkan`, and `glslangValidator`. On Windows use a MinGW-compatible
+  Clang environment with Bash, such as MSYS2, and put SDL2.dll on PATH or
+  next to the executable. On Linux install a TrueType font such as DejaVu Sans.
+  Set `AZORA_FONT` to choose another trusted font file.
+- **macOS** uses the Xcode Metal tools. To exercise Vulkan, install SDL2,
+  pkg-config, glslang, a Vulkan loader and MoltenVK, then prefix the command
+  with `AZORA_RENDERER=vulkan`. Configure `VK_DRIVER_FILES` if needed.
+- **Android arm64** requires SDK platform and build tools, an NDK with
+  native_app_glue, a JDK, and host glslangValidator. Set `ANDROID_HOME`
+  to the SDK root. Set `ANDROID_NDK_HOME` to override NDK discovery.
+
+```sh
+AZORA_TARGET=android bash tools/build.sh templates/third-person build
+```
+
+The Android build produces a locally signed debug APK in
+`templates/third-person/.azora-build/vulkan-android/third-person.apk`.
+Use `run` with an attached adb device to install and launch it. Use
+`release` for an unsigned `aligned.apk` and set `AZORA_ANDROID_PACKAGE`
+to customize the application ID. Android requires API 29+ and Vulkan 1.2.
+Only arm64 is packaged. Touch maps to the primary pointer. The template's
+movement controls still use a keyboard.
+
+Desktop Vulkan outputs live in `<project>/.azora-build/vulkan-<target>/`.
+Keep the cooked `shaders/` beside the executable and launch from the game
+data directory. For cross builds, set `AZORA_TARGET=linux` or
+`AZORA_TARGET=windows` and point `AZORA_CLANG` at a compiler wrapper that
+supplies the matching target, sysroot, SDL2 and Vulkan. Windows and desktop
+cross builds use the speech adapter only when given `AZORA_VOICE_LIB`, an
+archive built for the target.
+
+The device must support Vulkan 1.2, graphics and compute, independent
+blending and a transfer-destination swapchain for windowed rendering.
+The driver waits for the previous frame before reusing shared CPU buffers.
+Studio's embedded Metal view is separate from the standalone Vulkan window.
+
+Run `bash tests/qualify-vulkan.sh` with a hardware or software Vulkan driver
+to check the render stages, compute particles, game loop and a nonblank
+readback from the third-person scene. For individual desktop tests, use
+
+```sh
+export AZORA_RENDERER=vulkan AZORA_HEADLESS=1
+bash tools/harness.sh tests/particles
+bash tools/harness.sh tests/render-stages
+AZORA_FRAME_LIMIT=6 AZORA_CAPTURE="3:$PWD/frame.png" bash tools/build.sh templates/game run
+```
 
 ## Shader builds
 
@@ -75,7 +130,10 @@ bash tools/shader-cook.sh /path/to/project /path/to/output metallib spv dxil
 The cooker uses Apple's Metal tools, glslang for SPIR-V and DXC for DXIL. Native
 macOS builds load the cooked `.metallib` files. `AZORA_SHADER_SCOPE=project` limits
 cooking to project materials, and `AZORA_SHADER_SCOPE=engine` cooks the Engine
-shader libraries.
+shader libraries. The Vulkan build runs `tools/vulkan-shaders.py` after
+cooking SPIR-V. It packs stage-specific descriptor bindings and sampler
+settings with each entry point in a `.vk` file. Keep the corresponding
+`.spv.stamp` and `.spv.stamp.bindings` files alongside those entries.
 
 ## Application shape (Bevy-style)
 
@@ -198,13 +256,7 @@ Install the bundle from **Project Browser → Libraries** (or copy it to
 starting points (Tetris, Temple Run, Shape Examples, Empty). Created projects
 build & run through the Studio's Run/Play button (`run.sh` → `tools/build.sh`).
 
-## Current bootstrap requirements
-
-- macOS with the Xcode Command Line Tools (`clang`)
-- A JDK 17+ (runs the bundled Azora compiler)
-
 ## Roadmap
 
-- Vulkan platform layer for Windows/Linux (C API — binds directly from Azora)
 - Scene format (`.azn` Azora Nodes) editable inside Azora Studio
 - Text texture caching, textures/materials, custom meshes, audio

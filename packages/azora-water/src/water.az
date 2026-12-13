@@ -19,7 +19,7 @@ import engine.gpu.draw
 import engine.gpu.meshfile
 import engine.io
 import engine.math.mat
-import engine.objc
+import engine.objc.device
 import engine.platform
 import engine.scene
 import engine.scene.transforms
@@ -48,7 +48,7 @@ pack WaterPipeline {
 }
 
 impl WaterPipeline {
-    dtor .() { send0(self.pipeline, sel("release")) }
+    dtor .() { gfxRelease(self.pipeline) }
 }
 
 @Component
@@ -62,9 +62,9 @@ pack WaterAssets {
 
 impl WaterAssets {
     dtor .() {
-        send0(self.mesh.buffer, sel("release"))
-        send0(self.waves, sel("release"))
-        send0(self.mask, sel("release"))
+        gfxRelease(self.mesh.buffer)
+        gfxRelease(self.waves)
+        gfxRelease(self.mask)
     }
 }
 
@@ -108,8 +108,8 @@ impl App {
             fin index = waterAssets(self, world, root, surface)
             let asset: WaterAssets& = ensureStorage<WaterAssets>(world).values[index].&
             if asset.mesh.buffer == 0 || asset.waves == 0 || (surface.mask != "" && asset.mask == 0) then continue
-            send1(gpu.enc, sel("setRenderPipelineState:"), pipeline)
-            send1(gpu.enc, sel("setDepthStencilState:"), gpu.depthOn)
+            gfxSetRenderPipelineState(gpu.enc, pipeline)
+            gfxSetDepthStencilState(gpu.enc, gpu.depthOn)
             azCopy(gpu.scratch, gpu.viewProj, 64)
             pokeMat4(gpu.scratch, 64, worldMatrix(world, entity))
             azCopy(gpu.scratch + 128, gpu.viewProj + 64, 12)
@@ -126,12 +126,12 @@ impl App {
             azPokeF32(gpu.scratch, 180, surface.maskLength)
             azPokeF32(gpu.scratch, 184, surface.waveScale)
             azPokeF32(gpu.scratch, 188, if asset.mask != 0 then 1.0 else 0.0)
-            send3(gpu.enc, sel("setVertexBuffer:offset:atIndex:"), asset.mesh.buffer, 0, 0)
-            send3(gpu.enc, sel("setVertexBytes:length:atIndex:"), gpu.scratch, 192, 1)
-            send3(gpu.enc, sel("setFragmentBytes:length:atIndex:"), gpu.scratch, 192, 1)
-            send2(gpu.enc, sel("setFragmentTexture:atIndex:"), asset.waves, 0)
-            send2(gpu.enc, sel("setFragmentTexture:atIndex:"), if asset.mask != 0 then asset.mask else asset.waves, 1)
-            send3(gpu.enc, sel("drawPrimitives:vertexStart:vertexCount:"), 3, 0, asset.mesh.count as Long)
+            gfxSetVertexBuffer(gpu.enc, asset.mesh.buffer, 0, 0)
+            gfxSetVertexBytes(gpu.enc, gpu.scratch, 192, 1)
+            gfxSetFragmentBytes(gpu.enc, gpu.scratch, 192, 1)
+            gfxSetFragmentTexture(gpu.enc, asset.waves, 0)
+            gfxSetFragmentTexture(gpu.enc, if asset.mask != 0 then asset.mask else asset.waves, 1)
+            gfxDraw(gpu.enc, 3, 0, asset.mesh.count as Long)
             gpu.mode = -1
             gpu.meshPipeline = 0
         }

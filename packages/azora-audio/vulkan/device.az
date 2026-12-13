@@ -1,0 +1,18 @@
+module engine.audio.device
+
+bridge .C {
+    func openStream(rate: Int, handles: Long): Long
+    func streamPosition(player: Long, scheduled: Long): Long
+    func streamReady(engine: Long, player: Long): Int
+    func queueStream(player: Long, format: Long, mix: Long, frames: Int)
+    func closeStream(engine: Long, player: Long, format: Long)
+    func clipLoad(bytes: Long, length: Int): Long
+    func clipLoop(player: Long, count: Long)
+    func clipPlay(player: Long)
+    func clipStop(player: Long)
+    func clipRelease(player: Long)
+    func clipVolume(player: Long, level: Double)
+    func clipRate(player: Long, rate: Double)
+    func clipRewind(player: Long)
+    func clipPlaying(player: Long): Long
+}

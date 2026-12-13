@@ -7,7 +7,7 @@ import engine.ecs
 import engine.atmosphere.view
 import engine.io
 import engine.math
-import engine.objc
+import engine.objc.device
 import engine.objc.shader
 import engine.atmosphere.components
 import engine.atmosphere.celestial
@@ -66,28 +66,28 @@ pack AetherRenderer {
 
 impl AetherRenderer {
     dtor .() {
-        if self.transmittancePipeline != 0 then send0(self.transmittancePipeline, sel("release"))
-        if self.multiplePipeline != 0 then send0(self.multiplePipeline, sel("release"))
-        if self.skyViewPipeline != 0 then send0(self.skyViewPipeline, sel("release"))
-        if self.skyPipeline != 0 then send0(self.skyPipeline, sel("release"))
-        if self.applyPipeline != 0 then send0(self.applyPipeline, sel("release"))
-        if self.aerialPipeline != 0 then send0(self.aerialPipeline, sel("release"))
-        if self.transmittance != 0 then send0(self.transmittance, sel("release"))
-        if self.multiple != 0 then send0(self.multiple, sel("release"))
-        if self.skyView != 0 then send0(self.skyView, sel("release"))
-        if self.aerial != 0 then send0(self.aerial, sel("release"))
-        if self.airInput != 0 then send0(self.airInput, sel("release"))
-        if self.shapeKernel != 0 then send0(self.shapeKernel, sel("release"))
-        if self.detailKernel != 0 then send0(self.detailKernel, sel("release"))
-        if self.weatherKernel != 0 then send0(self.weatherKernel, sel("release"))
-        if self.shadowKernel != 0 then send0(self.shadowKernel, sel("release"))
-        if self.cloudPipeline != 0 then send0(self.cloudPipeline, sel("release"))
-        if self.shapeNoise != 0 then send0(self.shapeNoise, sel("release"))
-        if self.detailNoise != 0 then send0(self.detailNoise, sel("release"))
-        if self.weatherMap != 0 then send0(self.weatherMap, sel("release"))
-        if self.cloudA != 0 then send0(self.cloudA, sel("release"))
-        if self.cloudB != 0 then send0(self.cloudB, sel("release"))
-        if self.cloudShadow != 0 then send0(self.cloudShadow, sel("release"))
+        if self.transmittancePipeline != 0 then gfxRelease(self.transmittancePipeline)
+        if self.multiplePipeline != 0 then gfxRelease(self.multiplePipeline)
+        if self.skyViewPipeline != 0 then gfxRelease(self.skyViewPipeline)
+        if self.skyPipeline != 0 then gfxRelease(self.skyPipeline)
+        if self.applyPipeline != 0 then gfxRelease(self.applyPipeline)
+        if self.aerialPipeline != 0 then gfxRelease(self.aerialPipeline)
+        if self.transmittance != 0 then gfxRelease(self.transmittance)
+        if self.multiple != 0 then gfxRelease(self.multiple)
+        if self.skyView != 0 then gfxRelease(self.skyView)
+        if self.aerial != 0 then gfxRelease(self.aerial)
+        if self.airInput != 0 then gfxRelease(self.airInput)
+        if self.shapeKernel != 0 then gfxRelease(self.shapeKernel)
+        if self.detailKernel != 0 then gfxRelease(self.detailKernel)
+        if self.weatherKernel != 0 then gfxRelease(self.weatherKernel)
+        if self.shadowKernel != 0 then gfxRelease(self.shadowKernel)
+        if self.cloudPipeline != 0 then gfxRelease(self.cloudPipeline)
+        if self.shapeNoise != 0 then gfxRelease(self.shapeNoise)
+        if self.detailNoise != 0 then gfxRelease(self.detailNoise)
+        if self.weatherMap != 0 then gfxRelease(self.weatherMap)
+        if self.cloudA != 0 then gfxRelease(self.cloudA)
+        if self.cloudB != 0 then gfxRelease(self.cloudB)
+        if self.cloudShadow != 0 then gfxRelease(self.cloudShadow)
         if self.uniforms != 0 then azFree(self.uniforms)
         if self.sizes != 0 then azFree(self.sizes)
     }
@@ -97,30 +97,30 @@ impl AetherRenderer {
 func metalReason(diagnostic: Long): String {
     fin failure = azPeek64(diagnostic, 0)
     if failure == 0 then return "no reason given"
-    return azCstring(send0(send0(failure, sel("localizedDescription")), sel("UTF8String")), 0)
+    return gfxDiagnostic(failure)
 }
 
-func aetherFunction(library: Long, name: String): Long = send1(library, sel("newFunctionWithName:"), nsString(name))
+func aetherFunction(library: Long, name: String): Long = gfxFunction(library, name)
 
 /** A full-screen pass of the sky library: [fragment] into [format], with a depth attachment when [depth]. */
 func aetherPipeline(device: Long, library: Long, fragment: String, format: Long, depth: Bool): Long {
     fin vertexStage = aetherFunction(library, if depth then "aetherSkyQuad" else "aetherFull")
     fin fragmentStage = aetherFunction(library, fragment)
     defer {
-        if vertexStage != 0 then send0(vertexStage, sel("release"))
-        if fragmentStage != 0 then send0(fragmentStage, sel("release"))
+        if vertexStage != 0 then gfxRelease(vertexStage)
+        if fragmentStage != 0 then gfxRelease(fragmentStage)
     }
     if vertexStage == 0 || fragmentStage == 0 then return 0
-    fin descriptor = newObject("MTLRenderPipelineDescriptor")
-    defer { send0(descriptor, sel("release")) }
-    send1(descriptor, sel("setVertexFunction:"), vertexStage)
-    send1(descriptor, sel("setFragmentFunction:"), fragmentStage)
-    fin color = send1(send0(descriptor, sel("colorAttachments")), sel("objectAtIndexedSubscript:"), 0)
-    send1(color, sel("setPixelFormat:"), format)
-    if depth then send1(descriptor, sel("setDepthAttachmentPixelFormat:"), depthFloat)
+    fin descriptor = gfxRenderPipelineDescriptor()
+    defer { gfxRelease(descriptor) }
+    gfxSetVertexFunction(descriptor, vertexStage)
+    gfxSetFragmentFunction(descriptor, fragmentStage)
+    fin color = gfxColor(descriptor, 0)
+    gfxSetPixelFormat(color, format)
+    if depth then gfxSetDepthAttachmentPixelFormat(descriptor, depthFloat)
     fin diagnostic = azAlloc(8)
     azPoke64(diagnostic, 0, 0)
-    fin pipeline = send2(device, sel("newRenderPipelineStateWithDescriptor:error:"), descriptor, diagnostic)
+    fin pipeline = gfxRenderPipeline(device, descriptor, diagnostic)
     if pipeline == 0 {
         fin reason = metalReason(diagnostic)
         println("Aether Sphere: ${fragment}: ${reason}")
@@ -130,26 +130,26 @@ func aetherPipeline(device: Long, library: Long, fragment: String, format: Long,
 }
 
 func aetherTexture(device: Long, width: Long, height: Long, depth: Long, format: Long = halfFloatRgba, written: Bool = false, levels: Long = 1): Long {
-    fin descriptor = newObject("MTLTextureDescriptor")
-    defer { send0(descriptor, sel("release")) }
+    fin descriptor = gfxTextureDescriptor()
+    defer { gfxRelease(descriptor) }
     // 2 = MTLTextureType2D, 7 = MTLTextureType3D.
-    send1(descriptor, sel("setTextureType:"), if depth > 1 then 7 else 2)
-    send1(descriptor, sel("setPixelFormat:"), format)
-    send1(descriptor, sel("setWidth:"), width)
-    send1(descriptor, sel("setHeight:"), height)
-    send1(descriptor, sel("setDepth:"), depth)
-    send1(descriptor, sel("setMipmapLevelCount:"), levels)
+    gfxSetTextureType(descriptor, if depth > 1 then 7 else 2)
+    gfxSetPixelFormat(descriptor, format)
+    gfxSetWidth(descriptor, width)
+    gfxSetHeight(descriptor, height)
+    gfxSetDepth(descriptor, depth)
+    gfxSetMipmapLevelCount(descriptor, levels)
     // Read by shaders; written by a kernel (1 | 2) or drawn into (1 | 4).
-    send1(descriptor, sel("setUsage:"), if written || depth > 1 then 3 else 5)
-    send1(descriptor, sel("setStorageMode:"), 2)
-    return send1(device, sel("newTextureWithDescriptor:"), descriptor)
+    gfxSetUsage(descriptor, if written || depth > 1 then 3 else 5)
+    gfxSetStorageMode(descriptor, 2)
+    return gfxCreateTexture(device, descriptor)
 }
 
 func aetherKernel(device: Long, library: Long, name: String): Long {
     fin function = aetherFunction(library, name)
     if function == 0 then return 0
-    fin pipeline = send2(device, sel("newComputePipelineStateWithFunction:error:"), function, 0)
-    send0(function, sel("release"))
+    fin pipeline = gfxComputePipeline(device, function, 0)
+    gfxRelease(function)
     return pipeline
 }
 
@@ -176,7 +176,7 @@ func makeAetherRenderer(device: Long): AetherRenderer {
     renderer.weatherKernel = aetherKernel(device, library, "cloudWeatherMap")
     renderer.shadowKernel = aetherKernel(device, library, "cloudShadow")
     renderer.cloudPipeline = aetherPipeline(device, library, "cloudMarch", halfFloatRgba, false)
-    send0(library, sel("release"))
+    gfxRelease(library)
     // 70 RGBA8, 30 RG8, 25 R16 float.
     renderer.shapeNoise = aetherTexture(device, 128, 128, 128, 70, true, 8)
     renderer.detailNoise = aetherTexture(device, 32, 32, 32, 70, true, 6)
@@ -221,13 +221,13 @@ func writeAetherView(block: Long, view: SceneView&, sky: AetherSky&) {
 /** Runs [kernel] over a grid of [groups] threadgroups of [threads] threads each way (z 1 when [flat]). */
 func dispatchKernel(commands: Long, renderer: AetherRenderer&, kernel: Long, target: Long, groups: Long, threads: Long, flat: Bool,
                     first: Long = 0, second: Long = 0, third: Long = 0) {
-    fin encoder = send0(commands, sel("computeCommandEncoder"))
-    send1(encoder, sel("setComputePipelineState:"), kernel)
-    send2(encoder, sel("setTexture:atIndex:"), target, 0)
-    if first != 0 then send2(encoder, sel("setTexture:atIndex:"), first, 1)
-    if second != 0 then send2(encoder, sel("setTexture:atIndex:"), second, 2)
-    if third != 0 then send2(encoder, sel("setTexture:atIndex:"), third, 3)
-    send3(encoder, sel("setBytes:length:atIndex:"), renderer.uniforms, aetherUniformBytes, 0)
+    fin encoder = gfxComputeCommandEncoder(commands)
+    gfxSetComputePipelineState(encoder, kernel)
+    gfxSetComputeTexture(encoder, target, 0)
+    if first != 0 then gfxSetComputeTexture(encoder, first, 1)
+    if second != 0 then gfxSetComputeTexture(encoder, second, 2)
+    if third != 0 then gfxSetComputeTexture(encoder, third, 3)
+    gfxSetBytes(encoder, renderer.uniforms, aetherUniformBytes, 0)
     // Two MTLSize values, passed by address (arm64 passes structs this large through memory).
     azPoke64(renderer.sizes, 0, groups)
     azPoke64(renderer.sizes, 8, groups)
@@ -235,8 +235,8 @@ func dispatchKernel(commands: Long, renderer: AetherRenderer&, kernel: Long, tar
     azPoke64(renderer.sizes, 24, threads)
     azPoke64(renderer.sizes, 32, threads)
     azPoke64(renderer.sizes, 40, if flat then 1 else threads)
-    send2(encoder, sel("dispatchThreadgroups:threadsPerThreadgroup:"), renderer.sizes, renderer.sizes + 24)
-    send0(encoder, sel("endEncoding"))
+    gfxDispatch(encoder, renderer.sizes, renderer.sizes + 24)
+    gfxEndEncoding(encoder)
 }
 
 /** The noise the clouds are carved from, made once on the GPU, with its mipmaps for far clouds. */
@@ -244,10 +244,10 @@ func makeCloudNoise(commands: Long, renderer: AetherRenderer!) {
     dispatchKernel(commands, renderer, renderer.shapeKernel, renderer.shapeNoise, 16, 8, false)
     dispatchKernel(commands, renderer, renderer.detailKernel, renderer.detailNoise, 4, 8, false)
     dispatchKernel(commands, renderer, renderer.weatherKernel, renderer.weatherMap, 32, 8, true)
-    fin blit = send0(commands, sel("blitCommandEncoder"))
-    send1(blit, sel("generateMipmapsForTexture:"), renderer.shapeNoise)
-    send1(blit, sel("generateMipmapsForTexture:"), renderer.detailNoise)
-    send0(blit, sel("endEncoding"))
+    fin blit = gfxBlitCommandEncoder(commands)
+    gfxMipmaps(blit, renderer.shapeNoise)
+    gfxMipmaps(blit, renderer.detailNoise)
+    gfxEndEncoding(blit)
     renderer.noiseReady = true
 }
 
@@ -256,8 +256,8 @@ func ensureCloudTargets(device: Long, renderer: AetherRenderer!, fullWidth: Int,
     fin width = ((fullWidth + divisor-1) / divisor) as Long
     fin height = ((fullHeight + divisor-1) / divisor) as Long
     if width == renderer.cloudWidth && height == renderer.cloudHeight && renderer.cloudA != 0 then return
-    if renderer.cloudA != 0 then send0(renderer.cloudA, sel("release"))
-    if renderer.cloudB != 0 then send0(renderer.cloudB, sel("release"))
+    if renderer.cloudA != 0 then gfxRelease(renderer.cloudA)
+    if renderer.cloudB != 0 then gfxRelease(renderer.cloudB)
     renderer.cloudA = aetherTexture(device, width, height, 1)
     renderer.cloudB = aetherTexture(device, width, height, 1)
     renderer.cloudWidth = width
@@ -270,18 +270,18 @@ func cloudsNow(renderer: AetherRenderer&): Long = if renderer.cloudReadA then re
 
 /** One full-screen pass into a table: [pipeline] draws [target], reading [first] and [second] (0: none). */
 func drawTable(commands: Long, renderer: AetherRenderer&, pipeline: Long, target: Long, first: Long, second: Long) {
-    fin pass = send0(cls("MTLRenderPassDescriptor"), sel("renderPassDescriptor"))
-    fin color = send1(send0(pass, sel("colorAttachments")), sel("objectAtIndexedSubscript:"), 0)
-    send1(color, sel("setTexture:"), target)
-    send1(color, sel("setLoadAction:"), 0)
-    send1(color, sel("setStoreAction:"), 1)
-    fin encoder = send1(commands, sel("renderCommandEncoderWithDescriptor:"), pass)
-    send1(encoder, sel("setRenderPipelineState:"), pipeline)
-    send3(encoder, sel("setFragmentBytes:length:atIndex:"), renderer.uniforms, aetherUniformBytes, 0)
-    if first != 0 then send2(encoder, sel("setFragmentTexture:atIndex:"), first, 0)
-    if second != 0 then send2(encoder, sel("setFragmentTexture:atIndex:"), second, 1)
-    send3(encoder, sel("drawPrimitives:vertexStart:vertexCount:"), 3, 0, 3)
-    send0(encoder, sel("endEncoding"))
+    fin pass = gfxRenderPassDescriptor()
+    fin color = gfxColor(pass, 0)
+    gfxSetTexture(color, target)
+    gfxSetLoadAction(color, 0)
+    gfxSetStoreAction(color, 1)
+    fin encoder = gfxRenderEncoder(commands, pass)
+    gfxSetRenderPipelineState(encoder, pipeline)
+    gfxSetFragmentBytes(encoder, renderer.uniforms, aetherUniformBytes, 0)
+    if first != 0 then gfxSetFragmentTexture(encoder, first, 0)
+    if second != 0 then gfxSetFragmentTexture(encoder, second, 1)
+    gfxDraw(encoder, 3, 0, 3)
+    gfxEndEncoding(encoder)
 }
 
 /** A number that changes when the air does: the tables made from it are made again. */
@@ -293,7 +293,7 @@ func airKey(sky: AetherSky&): Double = sky.rayleigh * 1000003.0 + sky.mie * 1009
  * the air changed, its transmittance and multiple scattering.
  */
 func updateAetherTables(queue: Long, renderer: AetherRenderer!, sky: AetherSky&): Long {
-    fin commands = send0(queue, sel("commandBuffer"))
+    fin commands = gfxCommandBuffer(queue)
     fin key = airKey(sky)
     if key != renderer.airKey {
         drawTable(commands, renderer, renderer.transmittancePipeline, renderer.transmittance, 0, 0)
@@ -304,7 +304,7 @@ func updateAetherTables(queue: Long, renderer: AetherRenderer!, sky: AetherSky&)
     dispatchKernel(commands, renderer, renderer.aerialPipeline, renderer.aerial, 4, 8, true, renderer.transmittance, renderer.multiple,
         renderer.skyView)
     marchClouds(commands, renderer)
-    send0(commands, sel("commit"))
+    gfxCommit(commands)
     return commands
 }
 
@@ -319,22 +319,22 @@ func marchClouds(commands: Long, renderer: AetherRenderer!) {
     azPokeF32(renderer.uniforms, 340, renderer.cloudFrames as Double)
     azPokeF32(renderer.uniforms, 344, renderer.cloudWidth as Double)
     azPokeF32(renderer.uniforms, 348, renderer.cloudHeight as Double)
-    fin pass = send0(cls("MTLRenderPassDescriptor"), sel("renderPassDescriptor"))
-    fin color = send1(send0(pass, sel("colorAttachments")), sel("objectAtIndexedSubscript:"), 0)
-    send1(color, sel("setTexture:"), write)
-    send1(color, sel("setLoadAction:"), 0)
-    send1(color, sel("setStoreAction:"), 1)
-    fin encoder = send1(commands, sel("renderCommandEncoderWithDescriptor:"), pass)
-    send1(encoder, sel("setRenderPipelineState:"), renderer.cloudPipeline)
-    send3(encoder, sel("setFragmentBytes:length:atIndex:"), renderer.uniforms, aetherUniformBytes, 0)
-    send2(encoder, sel("setFragmentTexture:atIndex:"), renderer.shapeNoise, 0)
-    send2(encoder, sel("setFragmentTexture:atIndex:"), renderer.detailNoise, 1)
-    send2(encoder, sel("setFragmentTexture:atIndex:"), renderer.weatherMap, 2)
-    send2(encoder, sel("setFragmentTexture:atIndex:"), renderer.transmittance, 3)
-    send2(encoder, sel("setFragmentTexture:atIndex:"), renderer.skyView, 4)
-    send2(encoder, sel("setFragmentTexture:atIndex:"), read, 5)
-    send3(encoder, sel("drawPrimitives:vertexStart:vertexCount:"), 3, 0, 3)
-    send0(encoder, sel("endEncoding"))
+    fin pass = gfxRenderPassDescriptor()
+    fin color = gfxColor(pass, 0)
+    gfxSetTexture(color, write)
+    gfxSetLoadAction(color, 0)
+    gfxSetStoreAction(color, 1)
+    fin encoder = gfxRenderEncoder(commands, pass)
+    gfxSetRenderPipelineState(encoder, renderer.cloudPipeline)
+    gfxSetFragmentBytes(encoder, renderer.uniforms, aetherUniformBytes, 0)
+    gfxSetFragmentTexture(encoder, renderer.shapeNoise, 0)
+    gfxSetFragmentTexture(encoder, renderer.detailNoise, 1)
+    gfxSetFragmentTexture(encoder, renderer.weatherMap, 2)
+    gfxSetFragmentTexture(encoder, renderer.transmittance, 3)
+    gfxSetFragmentTexture(encoder, renderer.skyView, 4)
+    gfxSetFragmentTexture(encoder, read, 5)
+    gfxDraw(encoder, 3, 0, 3)
+    gfxEndEncoding(encoder)
     renderer.cloudReadA = !renderer.cloudReadA
     renderer.cloudFrames++
     dispatchKernel(commands, renderer, renderer.shadowKernel, renderer.cloudShadow, 64, 8, true,
@@ -371,40 +371,40 @@ func drawAtmosphereSky(encoder: Long, depthOff: Long, renderer: AetherRenderer&,
                        scaleX: Double = 1.0, scaleY: Double = 1.0, centerX: Double = 0.0, centerY: Double = 0.0) {
     if encoder == 0 then return
     pokeVector(renderer.sizes, 0, scaleX, scaleY, centerX, centerY)
-    send1(encoder, sel("setRenderPipelineState:"), renderer.skyPipeline)
-    send3(encoder, sel("setVertexBytes:length:atIndex:"), renderer.sizes, 16, 0)
-    send1(encoder, sel("setDepthStencilState:"), depthOff)
-    send3(encoder, sel("setFragmentBytes:length:atIndex:"), renderer.uniforms, aetherUniformBytes, 0)
-    send2(encoder, sel("setFragmentTexture:atIndex:"), renderer.skyView, 0)
-    send2(encoder, sel("setFragmentTexture:atIndex:"), renderer.transmittance, 1)
-    send2(encoder, sel("setFragmentTexture:atIndex:"), cloudsNow(renderer), 2)
-    send3(encoder, sel("drawPrimitives:vertexStart:vertexCount:"), 3, 0, 6)
+    gfxSetRenderPipelineState(encoder, renderer.skyPipeline)
+    gfxSetVertexBytes(encoder, renderer.sizes, 16, 0)
+    gfxSetDepthStencilState(encoder, depthOff)
+    gfxSetFragmentBytes(encoder, renderer.uniforms, aetherUniformBytes, 0)
+    gfxSetFragmentTexture(encoder, renderer.skyView, 0)
+    gfxSetFragmentTexture(encoder, renderer.transmittance, 1)
+    gfxSetFragmentTexture(encoder, cloudsNow(renderer), 2)
+    gfxDraw(encoder, 3, 0, 6)
 }
 
 /** Applies atmospheric scattering to a completed scene color and depth. */
 func drawAtmosphereAir(view: SceneView&, renderer: AetherRenderer!) {
     if view.color == 0 || view.depth == 0 then return
-    fin width = send0(view.color, sel("width"))
-    fin height = send0(view.color, sel("height"))
-    if renderer.airInput == 0 || send0(renderer.airInput, sel("width")) != width || send0(renderer.airInput, sel("height")) != height {
-        if renderer.airInput != 0 then send0(renderer.airInput, sel("release"))
-        renderer.airInput = aetherTexture(view.device, width, height, 1, send0(view.color, sel("pixelFormat")))
+    fin width = gfxWidth(view.color)
+    fin height = gfxHeight(view.color)
+    if renderer.airInput == 0 || gfxWidth(renderer.airInput) != width || gfxHeight(renderer.airInput) != height {
+        if renderer.airInput != 0 then gfxRelease(renderer.airInput)
+        renderer.airInput = aetherTexture(view.device, width, height, 1, gfxPixelFormat(view.color))
     }
     if renderer.airInput == 0 then return
-    fin blit = send0(view.commands, sel("blitCommandEncoder"))
-    send2(blit, sel("copyFromTexture:toTexture:"), view.color, renderer.airInput)
-    send0(blit, sel("endEncoding"))
-    fin pass = send0(cls("MTLRenderPassDescriptor"), sel("renderPassDescriptor"))
-    fin color = send1(send0(pass, sel("colorAttachments")), sel("objectAtIndexedSubscript:"), 0)
-    send1(color, sel("setTexture:"), view.color)
-    send1(color, sel("setLoadAction:"), 1)
-    send1(color, sel("setStoreAction:"), 1)
-    fin encoder = send1(view.commands, sel("renderCommandEncoderWithDescriptor:"), pass)
-    send1(encoder, sel("setRenderPipelineState:"), renderer.applyPipeline)
-    send3(encoder, sel("setFragmentBytes:length:atIndex:"), renderer.uniforms, aetherUniformBytes, 0)
-    send2(encoder, sel("setFragmentTexture:atIndex:"), view.depth, 0)
-    send2(encoder, sel("setFragmentTexture:atIndex:"), renderer.aerial, 1)
-    send2(encoder, sel("setFragmentTexture:atIndex:"), renderer.airInput, 2)
-    send3(encoder, sel("drawPrimitives:vertexStart:vertexCount:"), 3, 0, 3)
-    send0(encoder, sel("endEncoding"))
+    fin blit = gfxBlitCommandEncoder(view.commands)
+    gfxCopyTexture(blit, view.color, renderer.airInput)
+    gfxEndEncoding(blit)
+    fin pass = gfxRenderPassDescriptor()
+    fin color = gfxColor(pass, 0)
+    gfxSetTexture(color, view.color)
+    gfxSetLoadAction(color, 1)
+    gfxSetStoreAction(color, 1)
+    fin encoder = gfxRenderEncoder(view.commands, pass)
+    gfxSetRenderPipelineState(encoder, renderer.applyPipeline)
+    gfxSetFragmentBytes(encoder, renderer.uniforms, aetherUniformBytes, 0)
+    gfxSetFragmentTexture(encoder, view.depth, 0)
+    gfxSetFragmentTexture(encoder, renderer.aerial, 1)
+    gfxSetFragmentTexture(encoder, renderer.airInput, 2)
+    gfxDraw(encoder, 3, 0, 3)
+    gfxEndEncoding(encoder)
 }

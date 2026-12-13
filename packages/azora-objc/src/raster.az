@@ -1,0 +1,126 @@
+// CoreGraphics images and CoreText glyphs for the shared texture cache.
+module engine.objc.raster
+
+import engine.objc
+import engine.io
+
+bridge .C {
+    // CoreFoundation / CoreText / CoreGraphics (text rasterization)
+    func CFStringCreateWithCString(allocator: Long, str: String, encoding: Int): Long
+    func CFRelease(cf: Long)
+    func CFDictionaryCreate(allocator: Long, keys: Long, values: Long, numValues: Long, keyCallBacks: Long, valueCallBacks: Long): Long
+    func CFAttributedStringCreate(allocator: Long, str: Long, attributes: Long): Long
+    func CTFontCreateWithName(name: Long, size: Double, matrix: Long): Long
+    func CTLineCreateWithAttributedString(attrString: Long): Long
+    func CTLineGetTypographicBounds(line: Long, ascent: Long, descent: Long, leading: Long): Double
+    func @foreignName("az_call_out_quad")(address: Long, object: Long, options: Long, out4: Long)
+    func CTLineDraw(line: Long, context: Long)
+    func CGColorSpaceCreateDeviceRGB(): Long
+    func CGColorSpaceRelease(space: Long)
+    func CGColorCreateGenericRGB(r: Double, g: Double, b: Double, a: Double): Long
+    func CGColorRelease(color: Long)
+    func CGBitmapContextCreate(data: Long, width: Long, height: Long, bitsPerComponent: Long, bytesPerRow: Long, space: Long, bitmapInfo: Int): Long
+    func CGBitmapContextGetData(context: Long): Long
+    func CGContextRelease(context: Long)
+    func CGContextScaleCTM(context: Long, sx: Double, sy: Double)
+    func CGContextSetTextPosition(context: Long, x: Double, y: Double)
+
+    // CoreGraphics image decoding (PNG / JPEG artwork)
+    func CGDataProviderCreateWithFilename(filename: String): Long
+    func CGDataProviderRelease(provider: Long)
+    func CGImageCreateWithPNGDataProvider(source: Long, decode: Long, shouldInterpolate: Int, intent: Int): Long
+    func CGImageCreateWithJPEGDataProvider(source: Long, decode: Long, shouldInterpolate: Int, intent: Int): Long
+    func CGImageGetWidth(image: Long): Long
+    func CGImageGetHeight(image: Long): Long
+    func CGImageRelease(image: Long)
+    func CGBitmapContextCreateImage(context: Long): Long
+    // The CGRect is four doubles, which arm64 passes exactly as four arguments.
+    func CGContextDrawImage(context: Long, x: Double, y: Double, width: Double, height: Double, image: Long)
+}
+
+func imageBitmap(path: String, metrics: Long): Long {
+    fin provider = CGDataProviderCreateWithFilename(path)
+    if provider == 0 then return 0
+    var image = CGImageCreateWithPNGDataProvider(provider, Long(0), 1, 0)
+    if image == 0 then image = CGImageCreateWithJPEGDataProvider(provider, 0, 1, 0)
+    CGDataProviderRelease(provider)
+    if image == 0 then return 0
+    fin width = CGImageGetWidth(image)
+    fin height = CGImageGetHeight(image)
+    fin space = CGColorSpaceCreateDeviceRGB()
+    // 1 = kCGImageAlphaPremultipliedLast: RGBA, as MTLPixelFormatRGBA8Unorm reads it.
+    fin ctx = CGBitmapContextCreate(Long(0), width, height, Long(8), width * Long(4), space, 1)
+    if ctx != 0 {
+        CGContextDrawImage(ctx, 0.0, 0.0, width as Double, height as Double, image)
+        azPoke64(metrics, 0, width)
+        azPoke64(metrics, 8, height)
+    }
+    CGColorSpaceRelease(space)
+    CGImageRelease(image)
+    return ctx
+}
+
+func bitmapBytes(bitmap: Long): Long = CGBitmapContextGetData(bitmap)
+func dropBitmap(bitmap: Long) { CGContextRelease(bitmap) }
+func dropLine(line: Long) { CFRelease(line) }
+
+func textBitmap(line: Long, pw: Long, ph: Long, s: Double, descent: Double): Long {
+    fin space = CGColorSpaceCreateDeviceRGB()
+    fin ctx = CGBitmapContextCreate(Long(0), pw, ph, Long(8), pw * Long(4), space, 1)
+    if ctx != 0 {
+        CGContextScaleCTM(ctx, s, s)
+        CGContextSetTextPosition(ctx, 0.0, descent)
+        CTLineDraw(line, ctx)
+    }
+    CGColorSpaceRelease(space)
+    return ctx
+}
+
+func inkCenter(line: Long, scratch: Long, midY: Double): Double {
+    fin ascent = azPeekF64(scratch, 3848)
+    fin bounds = azSym("CTLineGetBoundsWithOptions")
+    if bounds != 0 {
+        // kCTLineBoundsUseGlyphPathBounds. Core Text measures y from the baseline.
+        azCallOutQuad(bounds, line, 8, scratch + 3872)
+        fin height = azPeekF64(scratch, 3896)
+        if height > 0.0 then return midY - ascent + azPeekF64(scratch, 3880) + height * 0.5
+    }
+    return midY - (ascent + azPeekF64(scratch, 3856)) * 0.5
+}
+
+/// Builds a CTLine for [text] at [size] in [font] (white). Writes width /
+/// ascent / descent as doubles at scratch offsets 3840/3848/3856.
+/// Caller releases the returned line with CFRelease.
+func makeTextLine(text: String, size: Double, scratch: Long, font: String): Long {
+    fin utf8 = 134217984 // kCFStringEncodingUTF8
+    fin cfText = CFStringCreateWithCString(Long(0), text, utf8)
+    if cfText == 0 then return 0
+    fin fontName = CFStringCreateWithCString(Long(0), font, utf8)
+    fin ctFont = CTFontCreateWithName(fontName, size, Long(0))
+    fin white = CGColorCreateGenericRGB(1.0, 1.0, 1.0, 1.0)
+
+    // Attributes: { kCTFontAttributeName: font, kCTForegroundColorAttributeName: white }
+    azPoke64(scratch, 3872, globalObject("kCTFontAttributeName"))
+    azPoke64(scratch, 3880, globalObject("kCTForegroundColorAttributeName"))
+    azPoke64(scratch, 3888, ctFont)
+    azPoke64(scratch, 3896, white)
+    fin attrs = CFDictionaryCreate(
+        0, scratch + 3872, scratch + 3888, 2
+        azSym("kCFTypeDictionaryKeyCallBacks")
+        azSym("kCFTypeDictionaryValueCallBacks")
+    )
+
+    fin attrText = CFAttributedStringCreate(Long(0), cfText, attrs)
+    fin line = CTLineCreateWithAttributedString(attrText)
+
+    fin w = CTLineGetTypographicBounds(line, scratch + Long(3848), scratch + Long(3856), scratch + Long(3864))
+    azPokeF64(scratch, 3840, w)
+
+    CFRelease(attrText)
+    CFRelease(attrs)
+    CGColorRelease(white)
+    CFRelease(ctFont)
+    CFRelease(fontName)
+    CFRelease(cfText)
+    return line
+}

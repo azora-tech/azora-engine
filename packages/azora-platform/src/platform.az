@@ -41,6 +41,7 @@ import engine.input
 import engine.gpu
 import engine.platform.embed
 import engine.objc
+import engine.objc.raster
 import engine.io
 import engine.core
 import std.os::{envVar}

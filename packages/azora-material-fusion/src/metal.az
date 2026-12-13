@@ -5,7 +5,7 @@ import std.string
 import std.serializer
 import engine.core
 import engine.io
-import engine.objc
+import engine.objc.device
 import engine.objc.shader
 import engine.material.fusion
 
@@ -30,7 +30,7 @@ pack FusionLibrary {
 
 func metalError(address: Long, message: String): String {
     fin diagnostic = azPeek64(address, 0)
-    return if diagnostic == 0 then message else nsStringText(send0(diagnostic, sel("localizedDescription")))
+    return if diagnostic == 0 then message else gfxDiagnostic(diagnostic)
 }
 
 func fusionReadText(path: String, limit: Int = 262144): String {
@@ -40,38 +40,38 @@ func fusionReadText(path: String, limit: Int = 262144): String {
 }
 
 func buildFusionPipeline(device: Long, compiled: String, alphaBlend: Bool = false): FusionPipeline {
-    if device == 0 then return .(diagnostic: "A Metal device is required")
-    fin library = metalShaderLibrary(device, compiled)
+    if device == 0 then return .(diagnostic: "A graphics device is required")
+    fin library = loadShaderLibrary(device, compiled)
     if library == 0 then return .(diagnostic: "Could not load ${compiled}")
-    defer { send0(library, sel("release")) }
-    fin vertex = send1(library, sel("newFunctionWithName:"), nsString("materialVertex"))
-    fin fragment = send1(library, sel("newFunctionWithName:"), nsString("materialFragment"))
+    defer { gfxRelease(library) }
+    fin vertex = gfxFunction(library, "materialVertex")
+    fin fragment = gfxFunction(library, "materialFragment")
     defer {
-        send0(vertex, sel("release"))
-        send0(fragment, sel("release"))
+        gfxRelease(vertex)
+        gfxRelease(fragment)
     }
     if vertex == 0 || fragment == 0 then return .(diagnostic: "Material shader must define materialVertex and materialFragment")
-    fin descriptor = newObject("MTLRenderPipelineDescriptor")
-    defer { send0(descriptor, sel("release")) }
-    send1(descriptor, sel("setVertexFunction:"), vertex)
-    send1(descriptor, sel("setFragmentFunction:"), fragment)
-    fin attachment = send1(send0(descriptor, sel("colorAttachments")), sel("objectAtIndexedSubscript:"), 0)
-    send1(attachment, sel("setPixelFormat:"), 80)
+    fin descriptor = gfxRenderPipelineDescriptor()
+    defer { gfxRelease(descriptor) }
+    gfxSetVertexFunction(descriptor, vertex)
+    gfxSetFragmentFunction(descriptor, fragment)
+    fin attachment = gfxColor(descriptor, 0)
+    gfxSetPixelFormat(attachment, 80)
     if alphaBlend {
         // Source-over, straight alpha. Opaque shaders retain their previous pipeline.
-        send1(attachment, sel("setBlendingEnabled:"), 1)
-        send1(attachment, sel("setSourceRGBBlendFactor:"), 4)
-        send1(attachment, sel("setDestinationRGBBlendFactor:"), 5)
-        send1(attachment, sel("setSourceAlphaBlendFactor:"), 1)
-        send1(attachment, sel("setDestinationAlphaBlendFactor:"), 5)
+        gfxSetBlendingEnabled(attachment, 1)
+        gfxSetSourceRGBBlendFactor(attachment, 4)
+        gfxSetDestinationRGBBlendFactor(attachment, 5)
+        gfxSetSourceAlphaBlendFactor(attachment, 1)
+        gfxSetDestinationAlphaBlendFactor(attachment, 5)
     }
-    send1(descriptor, sel("setDepthAttachmentPixelFormat:"), 252)
+    gfxSetDepthAttachmentPixelFormat(descriptor, 252)
     fin diagnostic = azAlloc(8)
-    if diagnostic == 0 then return .(diagnostic: "Could not allocate Metal diagnostic storage")
+    if diagnostic == 0 then return .(diagnostic: "Could not allocate pipeline diagnostic storage")
     defer { azFree(diagnostic) }
     azPoke64(diagnostic, 0, 0)
-    fin pipeline = send2(device, sel("newRenderPipelineStateWithDescriptor:error:"), descriptor, diagnostic)
-    return if pipeline == 0 then .(diagnostic: metalError(diagnostic, "Metal pipeline creation failed")) else .(handle: pipeline)
+    fin pipeline = gfxRenderPipeline(device, descriptor, diagnostic)
+    return if pipeline == 0 then .(diagnostic: metalError(diagnostic, "Render pipeline creation failed")) else .(handle: pipeline)
 }
 
 func loadMaterialBindings(path: String, root: String, device: Long, queue: Long, built: FusionPipeline!): String {
@@ -114,8 +114,8 @@ func loadMaterialBindings(path: String, root: String, device: Long, queue: Long,
 }
 
 func releaseFusionPipeline(pipeline: FusionPipeline&) {
-    for texture in pipeline.textures then send0(texture, sel("release"))
-    if pipeline.handle != 0 then send0(pipeline.handle, sel("release"))
+    for texture in pipeline.textures then gfxRelease(texture)
+    if pipeline.handle != 0 then gfxRelease(pipeline.handle)
 }
 
 impl FusionLibrary {
@@ -130,7 +130,7 @@ impl FusionLibrary {
     func !.reload(device: Long, path: String, alphaBlend: Bool = false): FusionPipeline {
         if !fusionAssetPath(path) then return .(diagnostic: "Invalid material shader path")
         fin stem = substring(path, 0, stringLength(path) - 3)
-        fin relative = "project/${stem}.metallib"
+        fin relative = shaderRelative("project/${stem}")
         // Studio uses the project's independent shader build. Packaged games
         // keep a copy next to the Engine's own shader libraries.
         fin projectLibrary = "${self.root}/.azora-build/shaders/${relative}"
@@ -175,7 +175,7 @@ impl FusionLibrary {
         for item in self.items {
             if item.pipeline.handle == pipeline {
                 for slot: Int in 0..<item.pipeline.textures.size {
-                    send2(encoder, sel("setFragmentTexture:atIndex:"), item.pipeline.textures[slot], slot as Long)
+                    gfxSetFragmentTexture(encoder, item.pipeline.textures[slot], slot as Long)
                 }
                 return
             }
@@ -201,28 +201,27 @@ func loadFusionTextureSet(device: Long, queue: Long, path: String, handles: Arra
     fin descriptor = send4TextureDescriptor(70, width, height, if queue != 0 then 1 else 0)
     fin from = handles.size
     for i: Int in 0..<3 {
-        fin texture = send1(device, sel("newTextureWithDescriptor:"), descriptor)
+        fin texture = gfxCreateTexture(device, descriptor)
         if texture == 0 then return false
-        azSendRegion(texture, sel("replaceRegion:mipmapLevel:withBytes:bytesPerRow:"),
-            0, 0, 0, width, height, 1, 0, blob.data + 12 + (i as Long)*imageBytes, width*4)
+        gfxUploadRegion(texture, 0, 0, 0, width, height, 1, 0, blob.data + 12 + (i as Long)*imageBytes, width*4)
         handles.add(texture)
     }
     if queue != 0 {
-        fin command = send0(queue, sel("commandBuffer"))
-        fin blit = send0(command, sel("blitCommandEncoder"))
-        for i: Int in from..<handles.size then send1(blit, sel("generateMipmapsForTexture:"), handles[i])
-        send0(blit, sel("endEncoding"))
-        send0(command, sel("commit"))
-        send0(command, sel("waitUntilCompleted"))
+        fin command = gfxCommandBuffer(queue)
+        fin blit = gfxBlitCommandEncoder(command)
+        for i: Int in from..<handles.size then gfxMipmaps(blit, handles[i])
+        gfxEndEncoding(blit)
+        gfxCommit(command)
+        gfxWaitUntilCompleted(command)
     }
     return true
 }
 
 func send4TextureDescriptor(format: Long, width: Long, height: Long, mip: Long): Long {
-    fin descriptor = send0(cls("MTLTextureDescriptor"), sel("new"))
-    send1(descriptor, sel("setPixelFormat:"), format)
-    send1(descriptor, sel("setWidth:"), width)
-    send1(descriptor, sel("setHeight:"), height)
+    fin descriptor = gfxTextureDescriptor()
+    gfxSetPixelFormat(descriptor, format)
+    gfxSetWidth(descriptor, width)
+    gfxSetHeight(descriptor, height)
     if mip != 0 {
         var size = if width > height then width else height
         var levels: Long = 1
@@ -230,7 +229,7 @@ func send4TextureDescriptor(format: Long, width: Long, height: Long, mip: Long):
             size /= 2
             levels++
         }
-        send1(descriptor, sel("setMipmapLevelCount:"), levels)
+        gfxSetMipmapLevelCount(descriptor, levels)
     }
-    return send0(descriptor, sel("autorelease"))
+    return gfxAutorelease(descriptor)
 }

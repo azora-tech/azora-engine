@@ -6,7 +6,7 @@ import engine.core
 import engine.ecs
 import engine.gpu
 import engine.io
-import engine.objc
+import engine.objc.device
 import engine.objc.shader
 import engine.platform
 import engine.water.components
@@ -27,8 +27,8 @@ pack UnderwaterGpu {
 
 impl UnderwaterGpu {
     dtor .() {
-        if self.pipeline != 0 then send0(self.pipeline, sel("release"))
-        if self.copy != 0 then send0(self.copy, sel("release"))
+        if self.pipeline != 0 then gfxRelease(self.pipeline)
+        if self.copy != 0 then gfxRelease(self.copy)
     }
 }
 
@@ -58,17 +58,17 @@ func drawUnderwater(app: App!, world: World!, view: SceneView&) {
         fin library = shaderLibrary(view.device, "underwater")
         if library != 0 {
             programs.pipeline = waterSurfacePipeline(view.device, library, "underwaterVertex", "underwaterFragment", false)
-            send0(library, sel("release"))
+            gfxRelease(library)
         }
         storageInsert<UnderwaterGpu>(cache, world.spawnResource("Underwater GPU"), take programs)
     }
     let under: UnderwaterGpu! = cache.values[0]
     if under.pipeline == 0 then return
-    fin width = send0(view.color, sel("width"))
-    fin height = send0(view.color, sel("height"))
+    fin width = gfxWidth(view.color)
+    fin height = gfxHeight(view.color)
     if under.copy == 0 || under.copyWidth != width || under.copyHeight != height {
-        if under.copy != 0 then send0(under.copy, sel("release"))
-        under.copy = sceneTexture(view.device, send0(view.color, sel("pixelFormat")), width, height)
+        if under.copy != 0 then gfxRelease(under.copy)
+        under.copy = sceneTexture(view.device, gfxPixelFormat(view.color), width, height)
         under.copyWidth = width
         under.copyHeight = height
     }
@@ -90,30 +90,30 @@ func drawUnderwater(app: App!, world: World!, view: SceneView&) {
     fin ocean = gpu.scratch + 256
     fin hasSea = pokeOceanBody(ocean, world, surface.body, view.time, view.eyeY - surface.height)
     // The scene so far, to read from while the pass writes over it.
-    fin blit = send0(view.commands, sel("blitCommandEncoder"))
-    send2(blit, sel("copyFromTexture:toTexture:"), view.color, under.copy)
-    send0(blit, sel("endEncoding"))
-    fin pass = send0(cls("MTLRenderPassDescriptor"), sel("renderPassDescriptor"))
-    fin color = send1(send0(pass, sel("colorAttachments")), sel("objectAtIndexedSubscript:"), 0)
-    send1(color, sel("setTexture:"), view.color)
-    send1(color, sel("setLoadAction:"), 1)
-    send1(color, sel("setStoreAction:"), 1)
-    fin encoder = send1(view.commands, sel("renderCommandEncoderWithDescriptor:"), pass)
-    send1(encoder, sel("setRenderPipelineState:"), under.pipeline)
-    send3(encoder, sel("setFragmentBytes:length:atIndex:"), block, 160, 0)
-    send3(encoder, sel("setFragmentBytes:length:atIndex:"), ocean, oceanUniformBytes, 1)
-    send2(encoder, sel("setFragmentTexture:atIndex:"), view.depth, 0)
+    fin blit = gfxBlitCommandEncoder(view.commands)
+    gfxCopyTexture(blit, view.color, under.copy)
+    gfxEndEncoding(blit)
+    fin pass = gfxRenderPassDescriptor()
+    fin color = gfxColor(pass, 0)
+    gfxSetTexture(color, view.color)
+    gfxSetLoadAction(color, 1)
+    gfxSetStoreAction(color, 1)
+    fin encoder = gfxRenderEncoder(view.commands, pass)
+    gfxSetRenderPipelineState(encoder, under.pipeline)
+    gfxSetFragmentBytes(encoder, block, 160, 0)
+    gfxSetFragmentBytes(encoder, ocean, oceanUniformBytes, 1)
+    gfxSetFragmentTexture(encoder, view.depth, 0)
     let sims = ensureStorage<SeaGpu>(world)
     fin simAt = storageIndexOf<SeaGpu>(sims, surface.body)
     for c: Int in 0..<waveCascades {
-        send2(encoder, sel("setFragmentTexture:atIndex:"), if hasSea then sims.values[simAt].cascades[c].displacement else programs.still, (1 + c) as Long)
+        gfxSetFragmentTexture(encoder, if hasSea then sims.values[simAt].cascades[c].displacement else programs.still, (1 + c) as Long)
     }
     let shores = ensureStorage<OceanShore>(world)
     fin shoreAt = storageIndexOf<OceanShore>(shores, surface.body)
     fin shoreMap = if shoreAt >= 0 && shores.values[shoreAt].near.texture != 0 then shores.values[shoreAt].near.texture else programs.still
-    send2(encoder, sel("setFragmentTexture:atIndex:"), shoreMap, 4)
-    send2(encoder, sel("setFragmentTexture:atIndex:"), under.copy, 6)
-    send3(encoder, sel("drawPrimitives:vertexStart:vertexCount:"), 3, 0, 3)
-    send0(encoder, sel("endEncoding"))
+    gfxSetFragmentTexture(encoder, shoreMap, 4)
+    gfxSetFragmentTexture(encoder, under.copy, 6)
+    gfxDraw(encoder, 3, 0, 3)
+    gfxEndEncoding(encoder)
 }
 

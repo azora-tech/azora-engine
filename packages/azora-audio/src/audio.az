@@ -6,7 +6,7 @@
 
 module engine.audio
 
-import engine.objc
+import engine.audio.device
 import engine.io
 import std.math
 exposed import engine.media
@@ -125,13 +125,8 @@ func wavePlayer(wave: SceneWave): Long {
         }
         pokeSample(bytes, frame, sample)
     }
-    fin data = send2(cls("NSData"), sel("dataWithBytes:length:"), bytes, totalSize as Long)
-    fin player = send2(send0(cls("AVAudioPlayer"), sel("alloc")), sel("initWithData:error:"), data, 0)
+    fin player = clipLoad(bytes, totalSize)
     azFree(bytes)
-    if player != 0 {
-        send1(player, sel("setEnableRate:"), 1)
-        send0(player, sel("prepareToPlay"))
-    }
     return player
 }
 
@@ -140,15 +135,15 @@ func scene(): AudioScene = .(wavePlayer(.Soundtrack), wavePlayer(.Engine), waveP
 /** Starts the soundtrack and the silent engine loop; [scene] then reports itself running. */
 func start(scene: AudioScene!) {
     if scene.soundtrack != 0 {
-        send1(scene.soundtrack, sel("setNumberOfLoops:"), 1000000)
-        azSendFloat1(scene.soundtrack, sel("setVolume:"), 0.20)
-        send0(scene.soundtrack, sel("play"))
+        clipLoop(scene.soundtrack, 1000000)
+        clipVolume(scene.soundtrack, 0.20)
+        clipPlay(scene.soundtrack)
     }
     if scene.engineLoop != 0 {
-        send1(scene.engineLoop, sel("setNumberOfLoops:"), 1000000)
-        azSendFloat1(scene.engineLoop, sel("setVolume:"), 0.0)
-        azSendFloat1(scene.engineLoop, sel("setRate:"), 0.72)
-        send0(scene.engineLoop, sel("play"))
+        clipLoop(scene.engineLoop, 1000000)
+        clipVolume(scene.engineLoop, 0.0)
+        clipRate(scene.engineLoop, 0.72)
+        clipPlay(scene.engineLoop)
     }
     scene.running = true
 }
@@ -158,21 +153,21 @@ func updateEngine(scene: AudioScene&, speed: Double, throttle: Double, maxSpeed:
     if !scene.running || scene.engineLoop == 0 then return
     fin speedRatio = clamp(speed / maxSpeed, 0.0, 1.0)
     fin load = clamp(throttle, 0.0, 1.0)
-    azSendFloat1(scene.engineLoop, sel("setVolume:"), clamp(0.035 + speedRatio * 0.34 + load * 0.22, 0.0, 0.58))
-    azSendFloat1(scene.engineLoop, sel("setRate:"), 0.72 + speedRatio * 1.20 + load * 0.16)
+    clipVolume(scene.engineLoop, clamp(0.035 + speedRatio * 0.34 + load * 0.22, 0.0, 0.58))
+    clipRate(scene.engineLoop, 0.72 + speedRatio * 1.20 + load * 0.16)
 }
 
 func playCrash(scene: AudioScene&, strength: Double) {
     if scene.crashEffect == 0 then return
-    azSendF1(scene.crashEffect, sel("setCurrentTime:"), 0.0)
-    azSendFloat1(scene.crashEffect, sel("setVolume:"), clamp(strength, 0.18, 1.0))
-    send0(scene.crashEffect, sel("play"))
+    clipRewind(scene.crashEffect)
+    clipVolume(scene.crashEffect, clamp(strength, 0.18, 1.0))
+    clipPlay(scene.crashEffect)
 }
 
 func stop(scene: AudioScene!) {
-    if scene.soundtrack != 0 then send0(scene.soundtrack, sel("stop"))
-    if scene.engineLoop != 0 then send0(scene.engineLoop, sel("stop"))
-    if scene.crashEffect != 0 then send0(scene.crashEffect, sel("stop"))
+    if scene.soundtrack != 0 then clipStop(scene.soundtrack)
+    if scene.engineLoop != 0 then clipStop(scene.engineLoop)
+    if scene.crashEffect != 0 then clipStop(scene.crashEffect)
     scene.running = false
 }
 
@@ -204,12 +199,8 @@ func soundEmpty(): Sound = .(0, false)
 @Experimental(since: "0.1")
 func soundFromBytes(bytes: Long, length: Int): Sound {
     if bytes == 0 || length <= 0 then return soundEmpty()
-    fin data = send2(cls("NSData"), sel("dataWithBytes:length:"), bytes, length as Long)
-    if data == 0 then return soundEmpty()
-    fin player = send2(send0(cls("AVAudioPlayer"), sel("alloc")), sel("initWithData:error:"), data, Long(0))
+    fin player = clipLoad(bytes, length)
     if player == 0 then return soundEmpty()
-    send1(player, sel("setEnableRate:"), 1)
-    send0(player, sel("prepareToPlay"))
     return .(player, true)
 }
 
@@ -228,9 +219,9 @@ impl Sound {
     /** Plays from the start, once. */
     func !.play() {
         if !self.ready then return
-        fin rewind = azSendF1(self.player, sel("setCurrentTime:"), 0.0)
-        send1(self.player, sel("setNumberOfLoops:"), 0)
-        send0(self.player, sel("play"))
+        clipRewind(self.player)
+        clipLoop(self.player, 0)
+        clipPlay(self.player)
     }
 
     /**
@@ -241,15 +232,15 @@ impl Sound {
      */
     func &.playLooping() {
         if !self.ready then return
-        send1(self.player, sel("setNumberOfLoops:"), -1)
-        send0(self.player, sel("play"))
+        clipLoop(self.player, -1)
+        clipPlay(self.player)
     }
 
     /** Stops playback and rewinds. */
     func !.stop() {
         if !self.ready then return
-        send0(self.player, sel("stop"))
-        fin rewind = azSendF1(self.player, sel("setCurrentTime:"), 0.0)
+        clipStop(self.player)
+        clipRewind(self.player)
     }
 
     /** Sets the volume, 0.0 silent to 1.0 full. */
@@ -258,17 +249,17 @@ impl Sound {
         var level = volume
         if level < 0.0 then level = 0.0
         if level > 1.0 then level = 1.0
-        fin applied = azSendFloat1(self.player, sel("setVolume:"), level)
+        clipVolume(self.player, level)
     }
 
     /** Whether the sound is currently playing. */
-    func &.isPlaying(): Bool = if !self.ready then false else send0(self.player, sel("isPlaying")) != 0
+    func &.isPlaying(): Bool = if !self.ready then false else clipPlaying(self.player) != 0
 
     /** Releases the underlying player. */
     func !.release() {
         if self.ready {
-            send0(self.player, sel("stop"))
-            fin released = send0(self.player, sel("release"))
+            clipStop(self.player)
+            clipRelease(self.player)
         }
         self.player = 0
         self.ready = false

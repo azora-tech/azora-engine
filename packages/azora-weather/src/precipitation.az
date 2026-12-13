@@ -5,7 +5,7 @@ import engine.core
 import engine.ecs
 import engine.gpu
 import engine.math
-import engine.objc
+import engine.objc.device
 import engine.particles
 import engine.atmosphere.components
 import engine.weather.components
@@ -193,7 +193,7 @@ func simulateAetherPrecipitation(app: App!, view: SceneView&, world: World!, par
         fin snowing = weatherClamp(state.snow, 0.0, 1.0)
         fin dusting = weatherClamp(state.dust, 0.0, 1.0)
         if falling <= 0.0 && snowing <= 0.0 && dusting <= 0.0 && rain.rings.active == 0 && rain.puffs.active == 0 then return
-        fin commands = send0(app.gpu.queue, sel("commandBuffer"))
+        fin commands = gfxCommandBuffer(app.gpu.queue)
         fin seen = sceneParticleView(app, view, world, commands)
         fin eye: Vec3 = .(seen.eyeX, seen.eyeY, seen.eyeZ)
         rain.dropsNear.simulate(particles, dropEmitter(9.0, 4.5, falling, false), seen, eye, falling)
@@ -214,11 +214,11 @@ func simulateAetherPrecipitation(app: App!, view: SceneView&, world: World!, par
         fin mote = weatherClamp(parts.dust.moteSize, 0.2, 10.0) * 0.001
         rain.motesNear.simulate(particles, moteEmitter(12.0, mote, parts.dust.color), seen, eye, dusting)
         rain.motesFar.simulate(particles, moteEmitter(40.0, mote * 4.0, parts.dust.color), seen, eye, dusting)
-        send0(commands, sel("commit"))
+        gfxCommit(commands)
         // Under AZORA_GPU_TIMING the frame's GPU time counts this command buffer too.
         if app.gpu.timing {
-            send0(commands, sel("waitUntilCompleted"))
-            app.gpu.gpuSeconds += azSendD0(commands, sel("GPUEndTime")) - azSendD0(commands, sel("GPUStartTime"))
+            gfxWaitUntilCompleted(commands)
+            app.gpu.gpuSeconds += gfxEndTime(commands) - gfxStartTime(commands)
         }
         return
     }

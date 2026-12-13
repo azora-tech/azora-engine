@@ -6,7 +6,7 @@ import engine.core
 import engine.io
 import engine.math
 import engine.math.mat
-import engine.objc
+import engine.objc.device
 import engine.scene.terrain
 import engine.roads
 
@@ -133,7 +133,7 @@ func holedTerrainIndices(indices: TerrainIndices!, device: Long, level: Int, mas
         }
     }
     indices.holedKeys.add(key)
-    indices.holedBuffers.add(if data == 0 then 0 else send3(device, sel("newBufferWithBytes:length:options:"), data,
+    indices.holedBuffers.add(if data == 0 then 0 else gfxUploadBuffer(device, data,
         ((if count > 0 then count else 1) * 4) as Long, 0))
     indices.holedCounts.add(count)
     if data != 0 then azFree(data)
@@ -274,7 +274,7 @@ func buildTerrainChunkBatch(device: Long, mesh: TerrainMesh!, limit: Int, paved:
             fin road = rise * terrainRoadStrictness
             chunk.errors.add(if road > worst then road else worst)
         }
-        chunk.buffer = send3(device, sel("newBufferWithBytes:length:options:"), data, bytes, 0)
+        chunk.buffer = gfxUploadBuffer(device, data, bytes, 0)
         if mesh.chunks.size == 0 || chunk.low < mesh.low then mesh.low = chunk.low
         if mesh.chunks.size == 0 || chunk.high > mesh.high then mesh.high = chunk.high
         mesh.chunks.add(take chunk)
@@ -330,7 +330,7 @@ func buildTerrainIndices(device: Long): TerrainIndices {
                     }
                 }
             }
-            indices.buffers.add(send3(device, sel("newBufferWithBytes:length:options:"), data, ((if count > 0 then count else 1) * 4) as Long, 0))
+            indices.buffers.add(gfxUploadBuffer(device, data, ((if count > 0 then count else 1) * 4) as Long, 0))
             indices.counts.add(count)
         }
         level++
@@ -341,17 +341,17 @@ func buildTerrainIndices(device: Long): TerrainIndices {
 
 func releaseTerrainMesh(mesh: TerrainMesh&) {
     for chunk in mesh.chunks {
-        if chunk.buffer != 0 then send0(chunk.buffer, sel("release"))
+        if chunk.buffer != 0 then gfxRelease(chunk.buffer)
     }
     if mesh.image.samples != 0 then azFree(mesh.image.samples)
 }
 
 func releaseTerrainIndices(indices: TerrainIndices!) {
     for buffer in indices.buffers {
-        if buffer != 0 then send0(buffer, sel("release"))
+        if buffer != 0 then gfxRelease(buffer)
     }
     for buffer in indices.holedBuffers {
-        if buffer != 0 then send0(buffer, sel("release"))
+        if buffer != 0 then gfxRelease(buffer)
     }
     indices.buffers.clear()
     indices.counts.clear()
@@ -383,10 +383,10 @@ pack RoadRenderCache {
 
 func releaseRoadBuffers(cache: RoadRenderCache!) {
     for buffer in cache.buffers {
-        if buffer != 0 then send0(buffer, sel("release"))
+        if buffer != 0 then gfxRelease(buffer)
     }
     for surface in cache.surfaces {
-        if surface.buffer != 0 then send0(surface.buffer,sel("release"))
+        if surface.buffer != 0 then gfxRelease(surface.buffer)
     }
     cache.surfaces.clear()
     cache.buffers.clear()

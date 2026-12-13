@@ -1,0 +1,89 @@
+module engine.audio.device
+
+import engine.objc
+import engine.io
+import engine.audio.dsp
+
+func openStream(rate: Int, handles: Long): Long {
+    fin engine = send0(send0(cls("AVAudioEngine"), sel("alloc")), sel("init"))
+    if engine == 0 then return 0
+    fin player = send0(send0(cls("AVAudioPlayerNode"), sel("alloc")), sel("init"))
+    // initStandardFormatWithSampleRate:(double) channels:(uint32): the rate rides in d0, the channels in x2.
+    fin format = azSendQuadI3(send0(cls("AVAudioFormat"), sel("alloc")), sel("initStandardFormatWithSampleRate:channels:"),
+        rate as Double, 0.0, 0.0, 0.0, 2, 0, 0)
+    send1(engine, sel("attachNode:"), player)
+    send3(engine, sel("connect:to:format:"), player, send0(engine, sel("mainMixerNode")), format)
+    send0(engine, sel("prepare"))
+    if (send1(engine, sel("startAndReturnError:"), 0) & 255) == 0 {
+        send0(player, sel("release"))
+        send0(format, sel("release"))
+        send0(engine, sel("release"))
+        return 0
+    }
+    send0(player, sel("play"))
+    azPoke64(handles, 0, player)
+    azPoke64(handles, 8, format)
+    return engine
+}
+
+func streamPosition(player: Long, scheduled: Long): Long {
+    fin now = send0(player, sel("lastRenderTime"))
+    if now == 0 then return -1
+    fin time = send1(player, sel("playerTimeForNodeTime:"), now)
+    return if time == 0 then -1 else send0(time, sel("sampleTime"))
+}
+
+func streamReady(engine: Long, player: Long): Int {
+    if (send0(engine, sel("isRunning")) & 255) == 0 {
+        // Plugging in headphones stops the engine; start it, and its player, again.
+        send0(engine, sel("prepare"))
+        if (send1(engine, sel("startAndReturnError:"), 0) & 255) == 0 then return 0
+        send0(player, sel("play"))
+        return 2
+    }
+    return 1
+}
+
+func queueStream(player: Long, format: Long, mix: Long, frames: Int) {
+    fin buffer = send2(send0(cls("AVAudioPCMBuffer"), sel("alloc")), sel("initWithPCMFormat:frameCapacity:"), format, frames as Long)
+    if buffer == 0 then return
+    send1(buffer, sel("setFrameLength:"), frames as Long)
+    fin channels = send0(buffer, sel("floatChannelData"))
+    fin left = azPeek64(channels, 0)
+    fin right = azPeek64(channels, 8)
+    var i = 0
+    while i < frames {
+        azPokeF32(left, (i as Long) * 4, sample(mix, i * 2))
+        azPokeF32(right, (i as Long) * 4, sample(mix, i * 2 + 1))
+        i++
+    }
+    send2(player, sel("scheduleBuffer:completionHandler:"), buffer, 0)
+    send0(buffer, sel("release"))
+}
+
+func closeStream(engine: Long, player: Long, format: Long) {
+    send0(player, sel("stop"))
+    send0(engine, sel("stop"))
+    send0(player, sel("release"))
+    send0(format, sel("release"))
+    send0(engine, sel("release"))
+}
+
+func clipLoad(bytes: Long, length: Int): Long {
+    fin data = send2(cls("NSData"), sel("dataWithBytes:length:"), bytes, length as Long)
+    if data == 0 then return 0
+    fin player = send2(send0(cls("AVAudioPlayer"), sel("alloc")), sel("initWithData:error:"), data, Long(0))
+    if player == 0 then return 0
+    send1(player, sel("setEnableRate:"), 1)
+    send0(player, sel("prepareToPlay"))
+    return player
+}
+
+func clipLoop(player: Long, count: Long) { send1(player, sel("setNumberOfLoops:"), count) }
+func clipPlay(player: Long) { send0(player, sel("play")) }
+func clipStop(player: Long) { send0(player, sel("stop")) }
+func clipRelease(player: Long) { send0(player, sel("release")) }
+func clipVolume(player: Long, level: Double) { azSendFloat1(player, sel("setVolume:"), level) }
+func clipRate(player: Long, rate: Double) { azSendFloat1(player, sel("setRate:"), rate) }
+func clipRewind(player: Long) { azSendF1(player, sel("setCurrentTime:"), 0.0) }
+func clipPlaying(player: Long): Long = send0(player, sel("isPlaying"))

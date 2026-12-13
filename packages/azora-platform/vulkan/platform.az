@@ -1,0 +1,265 @@
+// Portable native window. SDL and NativeActivity fill the same frame snapshot.
+module engine.platform
+
+import engine.input
+import engine.gpu
+import engine.objc.device
+import engine.io
+import engine.core
+import std.os::{envVar}
+import std.io::{println}
+
+bridge .C {
+    func vkWindowOpen(title: String, width: Int, height: Int): Long
+    func vkEnterWorkingDirectory()
+    func vkWindowClose()
+    func vkPoll(state: Long): Int
+    func vkClock(): Double
+    func vkWindowSize(axis: Int): Int
+    func vkMouse(axis: Int): Double
+    func vkFullscreen()
+    func vkClipboard(): String
+    func vkCopyText(text: String)
+    func vkController(index: Int, button: Int): Double
+    func vkAcquire(): Long
+    func vkPresentFrame(cmd: Long, path: String): Int
+}
+
+pack AzWindow {
+    var handle: Long
+    var content: Long
+    var layer: Long
+    var scale: Double
+}
+
+pack AzInput {
+    // Raw state block: key down [0..2047], key pressed [2048..4095],
+    // mouse down [4096..4098], mouse clicked [4100..4102],
+    // wheel x [4104..4111], wheel y [4112..4119] (doubles, per frame),
+    // typed text length [4120..4127] and UTF-8 bytes [4128..4639], per frame,
+    // pinch [4640..4647] (double, per frame), trackpad scrolling [4648].
+    var state: Long
+}
+
+pack AzTime {
+    var start: Double
+    var last: Double
+    var delta: Double
+    /** Real time the paced deltas have not handed out yet (see [App.pacedDelta]); under half a refresh. */
+    var owed: Double = 0.0
+}
+
+/// The engine application: window + GPU + input + timing. Created by
+/// [appInit]; all engine functionality hangs off this as methods.
+pack App {
+    var ok: Bool
+    var win: AzWindow
+    var gpu: AzGpu
+    var inp: AzInput
+    var clk: AzTime
+    var clearR: Double
+    var clearG: Double
+    var clearB: Double
+    var pool: Long
+    var closing: Bool
+    var everVisible: Bool
+    /** Optional native tool window that owns its own text and pointer input. */
+    var nativeInputWindow: Long = 0
+    /** Benchmark: frame() ends the loop after this many frames (AZORA_FRAME_LIMIT); 0 never. */
+    var frameLimit: Int = 0
+    var framesRun: Int = 0
+    var captureFrame: Int = 0
+    var capturePath: String = ""
+}
+
+func enterWorkingDirectory() { vkEnterWorkingDirectory() }
+
+/** The decimal number [text] starts with from [from]; 0 when it starts with none. */
+func leadingNumber(text: String, from: Int = 0): Int {
+    var value = 0
+    var at = from
+    while at < stringLength(text) && isDigit(charAt(text, at)) {
+        value = value * 10 + ord(charAt(text, at)) - 48
+        at++
+    }
+    return value
+}
+
+func appInit(title: String, width: Int, height: Int): App {
+    // AZORA_WINDOW_SIZE=WxH (points) overrides the size asked for, for benchmarks.
+    fin requested = envVar("AZORA_WINDOW_SIZE")
+    fin across = indexOf(requested, "x")
+    fin chosenWidth = if across > 0 && leadingNumber(requested) > 0 then leadingNumber(requested) else width
+    fin chosenHeight = if across > 0 && leadingNumber(requested, across + 1) > 0 then leadingNumber(requested, across + 1) else height
+    fin window = vkWindowOpen(title, chosenWidth, chosenHeight)
+    if window == 0 then return appFailed()
+    var gpu = gpuInit(1.0)
+    if !gpu.ok {
+        vkWindowClose()
+        return appFailed()
+    }
+    applyRenderPreferences(gpu)
+    fin now = vkClock()
+    var app = App(true, AzWindow(window, window, gpu.layer, 1.0), take gpu,
+        AzInput(azAlloc(4656)), AzTime(now, now, 1.0 / 60.0), 0.1, 0.1, 0.12, 0, false, false)
+    app.frameLimit = leadingNumber(envVar("AZORA_FRAME_LIMIT"))
+    fin capture = envVar("AZORA_CAPTURE")
+    fin colon = indexOf(capture, ":")
+    if colon > 0 {
+        app.captureFrame = leadingNumber(capture)
+        app.capturePath = substring(capture, colon + 1, stringLength(capture))
+    }
+    return take app
+}
+
+/** The rendering a player chose: Studio passes its Preferences to the game it runs. */
+func applyRenderPreferences(gpu: AzGpu!) {
+    gpu.indirectLighting = envVar("AZORA_RENDER_LIGHTING") != "standard"
+    gpu.virtualShadows = envVar("AZORA_RENDER_SHADOWS") != "computed"
+    gpu.upscale = envVar("AZORA_RENDER_UPSCALING") != "native"
+    gpu.timing = envVar("AZORA_GPU_TIMING") == "1"
+}
+
+/// A dead App value returned when initialization fails.
+func appFailed(): App {
+    fin gpu = gpuFailed()
+    return App(
+        false
+        AzWindow(0, 0, 0, 1.0)
+        take gpu
+        AzInput(0)
+        AzTime(0.0, 0.0, 0.0)
+        0.0, 0.0, 0.0
+        0
+        true
+        false
+    )
+}
+
+impl App {
+
+    func !.frame(): Bool {
+        if !self.ok || self.closing || exitRequested() then return false
+        if self.frameLimit > 0 && self.framesRun >= self.frameLimit then return false
+        if vkPoll(self.inp.state) == 0 then return false
+        fin target = vkAcquire()
+        if target == 0 then return false
+        self.framesRun++
+        let gpu: AzGpu! = self.gpu
+        fin pw = gfxWidth(target)
+        fin ph = gfxHeight(target)
+        if gpu.depthTex == 0 || gpu.depthW != pw || gpu.depthH != ph {
+            gfxRelease(gpu.depthTex)
+            gpu.depthTex = sceneTexture(gpu.device, 252, pw, ph)
+            if gpu.depthTex == 0 then return false
+            gpu.depthW = pw
+            gpu.depthH = ph
+        }
+        gpu.target = target
+        gpu.drawable = target
+        gpu.cmd = gfxCommandBuffer(gpu.queue)
+        fin pass = gfxRenderPassDescriptor()
+        fin color = gfxColor(pass, 0)
+        gfxSetTexture(color, target)
+        gfxSetLoadAction(color, 2)
+        gfxSetStoreAction(color, 1)
+        gfxSetClearColor(color, self.clearR, self.clearG, self.clearB, 1.0)
+        fin depth = gfxDepthAttachment(pass)
+        gfxSetTexture(depth, gpu.depthTex)
+        gfxSetLoadAction(depth, 2)
+        gfxSetClearDepth(depth, farDepth)
+        gpu.enc = gfxRenderEncoder(gpu.cmd, pass)
+        gpu.hasEncoder = gpu.enc != 0
+        gpu.mode = -1
+        fin now = vkClock()
+        self.clk.delta = if now - self.clk.last > 0.25 then 0.25 else now - self.clk.last
+        self.clk.last = now
+        return gpu.hasEncoder
+    }
+
+    func !.present() {
+        let gpu: AzGpu! = self.gpu
+        if !gpu.hasEncoder then return
+        self.resolveScenePass()
+        gfxEndEncoding(gpu.enc)
+        fin path = if self.captureFrame == self.framesRun then self.capturePath else ""
+        if vkPresentFrame(gpu.cmd, path) == 0 then self.closing = true
+        if gpu.timing {
+            gfxWaitUntilCompleted(gpu.cmd)
+            gpu.gpuSeconds += gfxEndTime(gpu.cmd) - gfxStartTime(gpu.cmd)
+            gpu.timedFrames++
+        }
+        gpu.hasEncoder = false
+        gpu.enc = 0
+        gpu.cmd = 0
+        gpu.drawable = 0
+        self.releaseStaleText(120)
+    }
+
+    func !.diagnose(line: String) {
+        if envVar("AZORA_INPUT_TRACE") == "1" then println(line)
+    }
+    func !.quit() { self.closing = true }
+    func &.toggleFullScreen() { vkFullscreen() }
+    func !.shutdown() {
+        if !self.ok then return
+        if self.gpu.hasEncoder then self.present()
+        self.releaseStaleText(-1)
+        gpuShutdown(self.gpu)
+        vkWindowClose()
+        azFree(self.inp.state)
+        self.inp.state = 0
+        self.ok = false
+    }
+
+    func &.timeNow(): Double = vkClock() - self.clk.start
+    func &.deltaTime(): Double = self.clk.delta
+    func &.width(): Int = if self.gpu.depthW > 0 then self.gpu.depthW as Int else vkWindowSize(0) as Int
+    func &.height(): Int = if self.gpu.depthH > 0 then self.gpu.depthH as Int else vkWindowSize(1) as Int
+    func &.mouseX(): Double = vkMouse(0)
+    func &.mouseY(): Double = vkMouse(1)
+    func &.textInput(): String = azCstring(self.inp.state, 4128)
+    func &.clipboardText(): String = vkClipboard()
+    func &.setClipboardText(text: String) { vkCopyText(text) }
+    func controllerConnected(index: Int): Bool = vkController(index, -1) != 0.0
+    func controllerButtonValue(index: Int, button: GamepadButton): Double = vkController(index, button.value)
+    func controllerAxis(index: Int, axis: GamepadAxis): Double = vkController(index, axis.value + 20)
+
+    /// Background clear color for subsequent frames (components 0..1).
+    func !.setClearColor(r: Double, g: Double, b: Double) {
+        self.clearR = r
+        self.clearG = g
+        self.clearB = b
+    }
+
+    // ── Input ───────────────────────────────────────────────────────────
+
+    /// True while [key] is held down.
+    func &.keyDown(key: KeyCode): Bool = azPeek8(self.inp.state, key.value as Long) != 0
+
+    /// True on a key-down event, including keyboard auto-repeat.
+    func &.keyPressed(key: KeyCode): Bool = azPeek8(self.inp.state, 2048 + key.value as Long) != 0
+
+    /// True on the initial down edge, even if the key was released in the same frame.
+    func &.keyJustPressed(key: KeyCode): Bool = (azPeek8(self.inp.state, 2048 + key.value as Long) & 1) != 0
+
+    /// True while [button] is held; only left, right and middle are tracked.
+    func &.mouseDown(button: MouseButton): Bool =
+        button.value <= 2 && azPeek8(self.inp.state, 4096 + button.value as Long) != 0
+
+    /// True only on the frame [button] went down.
+    func &.mouseClicked(button: MouseButton): Bool =
+        button.value <= 2 && azPeek8(self.inp.state, 4100 + button.value as Long) != 0
+    /// Horizontal wheel/trackpad motion this frame; 0 when nothing scrolled.
+    func &.scrollX(): Double = azPeekF64(self.inp.state, 4104)
+
+    /// Vertical wheel/trackpad motion this frame. Positive scrolls content down.
+    func &.scrollY(): Double = azPeekF64(self.inp.state, 4112)
+
+    /// True when this frame's scrolling came from a trackpad (precise deltas)
+    /// rather than a wheel's notches - two fingers moving, not a zoom request.
+    func &.scrollIsPrecise(): Bool = azPeek8(self.inp.state, 4648) != 0
+
+    /// How much a trackpad pinch grew this frame (0.1 is 10% larger); 0 when none.
+    func &.pinch(): Double = azPeekF64(self.inp.state, 4640)
+}

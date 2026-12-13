@@ -5,7 +5,7 @@ import engine.ecs
 import engine.gpu
 import engine.io
 import engine.math
-import engine.objc
+import engine.objc.device
 import engine.scene
 
 /**
@@ -103,14 +103,14 @@ func posePalette(world: World!, owner: Entity, joints: Int, edits: Array<JointEd
 func correctedPalettes(world: World!, owner: Entity, joints: Int, device: Long, original: Long, offsets: Array<Long>&): Long {
     fin edits = skinEdits(world,owner,joints)
     if edits.size == 0 then return 0
-    fin source = send0(original,sel("contents"))
+    fin source = gfxContents(original)
     if source == 0 then return 0
     fin stride = (joints as Long)*64
-    fin buffer = send2(device,sel("newBufferWithLength:options:"),stride*(offsets.size as Long),0)
+    fin buffer = gfxCreateBuffer(device, stride*(offsets.size as Long),0)
     if buffer == 0 then return 0
-    fin target = send0(buffer,sel("contents"))
+    fin target = gfxContents(buffer)
     if target == 0 {
-        send0(buffer,sel("release"))
+        gfxRelease(buffer)
         return 0
     }
     for i: Int in 0..<offsets.size {

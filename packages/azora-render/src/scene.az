@@ -45,7 +45,7 @@ import engine.gpu.terrain
 import engine.material.fusion.metal
 import engine.lighting.photon
 import engine.atmosphere
-import engine.objc
+import engine.objc.device
 import engine.io
 
 /** The sun's sharp cascade while it is drawn: what [App.endSunCascade] needs to finish it and give the camera back. */
@@ -617,14 +617,14 @@ impl App {
             0.0, 0.0, 0.0, 1.0
         )
         cascade.texel = texel
-        cascade.commands = send0(self.gpu.queue, sel("commandBuffer"))
-        fin pass = send0(cls("MTLRenderPassDescriptor"), sel("renderPassDescriptor"))
-        fin depth = send0(pass, sel("depthAttachment"))
-        send1(depth, sel("setTexture:"), self.gpu.detailMap)
-        send1(depth, sel("setLoadAction:"), 2)
-        send1(depth, sel("setStoreAction:"), 1)
-        azSendF1(depth, sel("setClearDepth:"), 1.0)
-        cascade.encoder = send1(cascade.commands, sel("renderCommandEncoderWithDescriptor:"), pass)
+        cascade.commands = gfxCommandBuffer(self.gpu.queue)
+        fin pass = gfxRenderPassDescriptor()
+        fin depth = gfxDepthAttachment(pass)
+        gfxSetTexture(depth, self.gpu.detailMap)
+        gfxSetLoadAction(depth, 2)
+        gfxSetStoreAction(depth, 1)
+        gfxSetClearDepth(depth, 1.0)
+        cascade.encoder = gfxRenderEncoder(cascade.commands, pass)
         // The frame's encoder and camera wait while the sun's view is drawn.
         cascade.frameEncoder = self.gpu.enc
         cascade.cameraView = copyMat4(self.gpu.view)
@@ -647,8 +647,8 @@ impl App {
         if !cascade.open then return
         self.gpu.casting = false
         self.gpu.depthOn = cascade.cameraDepth
-        send0(cascade.encoder, sel("endEncoding"))
-        send0(cascade.commands, sel("commit"))
+        gfxEndEncoding(cascade.encoder)
+        gfxCommit(cascade.commands)
         self.gpu.enc = cascade.frameEncoder
         self.gpu.mode = -1
         self.gpu.meshPipeline = 0
@@ -1066,9 +1066,9 @@ func staticShadowFocus(casters: Array<PhotonCaster>&, basis: PhotonBasis&, setti
 func uploadPhotonData(device: Long, data: PhotonData&, irradianceSamples: Int = 0): Long {
     if data.bytes == 0 then return 0
     fin extra = (irradianceSamples as Long) * 72
-    fin buffer = send2(device, sel("newBufferWithLength:options:"), data.size + extra, 0)
+    fin buffer = gfxCreateBuffer(device, data.size + extra, 0)
     if buffer != 0 {
-        fin contents = send0(buffer, sel("contents"))
+        fin contents = gfxContents(buffer)
         azCopy(contents, data.bytes, data.size)
         azPokeF32(contents, 92, if irradianceSamples > 0 then (data.size / 4) as Double else 0.0)
     }
@@ -1098,7 +1098,7 @@ impl App {
             entity = photonSceneLight(world, false)
         }
         if !world.isAlive(entity) {
-            if self.gpu.photonBuffer != 0 then send0(self.gpu.photonBuffer, sel("release"))
+            if self.gpu.photonBuffer != 0 then gfxRelease(self.gpu.photonBuffer)
             self.gpu.photonBuffer = 0
             self.gpu.photonKey = 0
             self.gpu.photonPages = 0
@@ -1223,7 +1223,7 @@ impl App {
             fin gathered = if settings.indirectStrength > 0.0 && self.gpu.irradiancePipeline != 0 then data.pages*resolution*resolution else 0
             fin buffer = uploadPhotonData(self.gpu.device, data, gathered)
             gatherPhotonIrradiance(self.gpu, buffer, gathered)
-            if self.gpu.photonBuffer != 0 then send0(self.gpu.photonBuffer, sel("release"))
+            if self.gpu.photonBuffer != 0 then gfxRelease(self.gpu.photonBuffer)
             self.gpu.photonBuffer = buffer
             self.gpu.photonKey = key
             self.gpu.photonPages = if buffer != 0 then data.pages else 0
@@ -1371,7 +1371,7 @@ func uploadRoadMesh(device: Long, network: RoadNetwork&, asset: String, material
             cursor = writeMeshVertex(bytes,cursor,tri.x2,tri.y2,tri.z2,n.x,n.y,n.z)
         }
     }
-    fin buffer = send3(device,sel("newBufferWithBytes:length:options:"),bytes,cursor,0)
+    fin buffer = gfxUploadBuffer(device, bytes,cursor,0)
     return .(asset,buffer,count)
 }
 
@@ -1488,7 +1488,7 @@ pack VolumeGpuCache {
 
 impl VolumeGpuCache {
     dtor .() {
-        for chunk in self.chunks then send0(chunk.buffer,sel("release"))
+        for chunk in self.chunks then gfxRelease(chunk.buffer)
     }
 }
 
@@ -1506,7 +1506,7 @@ func uploadLandscapeVolume(device: Long, root: String, id: Int, source: String):
                 fin chunk = meshChunk(field,x,y,z,false)
                 if chunk.levels.size > 0 {
                     fin level = chunk.levels[0].&
-                    fin buffer = send3(device,sel("newBufferWithBytes:length:options:"),level.vertices,(level.count as Long)*24,0)
+                    fin buffer = gfxUploadBuffer(device, level.vertices,(level.count as Long)*24,0)
                     if buffer != 0 {
                         cache.chunks.add(VolumeGpuChunk(buffer,level.count,Vec3(chunk.center.x,chunk.center.y,chunk.center.z),chunk.radius))
                     }

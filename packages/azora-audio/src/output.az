@@ -18,7 +18,7 @@
 //
 // Each frame the game asks how many samples the speakers will need before the
 // next frame ([AudioOutput.beginBlock]), its audio systems mix their voices
-// into that block, and [AudioOutput.endBlock] queues it on an AVAudioPlayerNode.
+// into that block, and [AudioOutput.endBlock] queues it on the output device.
 // No callback runs on the audio thread: Azora code stays on the main thread,
 // and a block is a frame's worth plus [audioLead] of headroom, so a late frame
 // is absorbed rather than heard.
@@ -28,7 +28,7 @@ module engine.audio.output
 import std.math
 import std.os::{envVar}
 import engine.io
-import engine.objc
+import engine.audio.device
 import engine.math
 import engine.audio.dsp
 
@@ -77,25 +77,11 @@ pack AudioOutput {
 func audioOutputOpen(rate: Int = 48000): AudioOutput {
     var output: AudioOutput = .(rate: rate, capacity: audioCapacity)
     output.mix = sampleBuffer(audioCapacity * 2)
-    fin engine = send0(send0(cls("AVAudioEngine"), sel("alloc")), sel("init"))
-    if engine == 0 then return take output
-    fin player = send0(send0(cls("AVAudioPlayerNode"), sel("alloc")), sel("init"))
-    // initStandardFormatWithSampleRate:(double) channels:(uint32): the rate rides in d0, the channels in x2.
-    fin format = azSendQuadI3(send0(cls("AVAudioFormat"), sel("alloc")), sel("initStandardFormatWithSampleRate:channels:"),
-        rate as Double, 0.0, 0.0, 0.0, 2, 0, 0)
-    send1(engine, sel("attachNode:"), player)
-    send3(engine, sel("connect:to:format:"), player, send0(engine, sel("mainMixerNode")), format)
-    send0(engine, sel("prepare"))
-    if (send1(engine, sel("startAndReturnError:"), 0) & 255) == 0 {
-        send0(player, sel("release"))
-        send0(format, sel("release"))
-        send0(engine, sel("release"))
-        return take output
-    }
-    send0(player, sel("play"))
-    output.engine = engine
-    output.player = player
-    output.format = format
+    if output.mix == 0 then return take output
+    output.engine = openStream(rate, output.mix)
+    if output.engine == 0 then return take output
+    output.player = azPeek64(output.mix, 0)
+    output.format = azPeek64(output.mix, 8)
     fin path = envVar("AZORA_AUDIO_CAPTURE")
     if path != "" {
         output.capture = azAlloc((captureSeconds * rate * 4 + 44) as Long)
@@ -106,10 +92,7 @@ func audioOutputOpen(rate: Int = 48000): AudioOutput {
 
 /** Where the player is, in frames since it started; -1 before it has rendered anything. */
 func AudioOutput&.playedFrames(): Long {
-    fin now = send0(self.player, sel("lastRenderTime"))
-    if now == 0 then return -1
-    fin time = send1(self.player, sel("playerTimeForNodeTime:"), now)
-    return if time == 0 then -1 else send0(time, sel("sampleTime"))
+    return streamPosition(self.player, self.scheduled)
 }
 
 /**
@@ -121,13 +104,9 @@ func AudioOutput&.playedFrames(): Long {
 func AudioOutput!.beginBlock(): Int {
     self.frames = 0
     if self.engine == 0 then return 0
-    if (send0(self.engine, sel("isRunning")) & 255) == 0 {
-        // Plugging in headphones stops the engine; start it, and its player, again.
-        send0(self.engine, sel("prepare"))
-        if (send1(self.engine, sel("startAndReturnError:"), 0) & 255) == 0 then return 0
-        send0(self.player, sel("play"))
-        self.scheduled = 0
-    }
+    fin ready = streamReady(self.engine, self.player)
+    if ready == 0 then return 0
+    if ready == 2 then self.scheduled = 0
     fin played = self.playedFrames()
     fin position: Long = if played > 0 then played else 0
     if position > self.scheduled then self.scheduled = position
@@ -157,20 +136,7 @@ func AudioOutput!.mixMono(source: Long, frames: Int, gain: Double, pan: Double) 
 func AudioOutput!.endBlock() {
     if self.engine == 0 || self.frames <= 0 then return
     self.limiter.process(self.mix, self.frames, 0.95)
-    fin buffer = send2(send0(cls("AVAudioPCMBuffer"), sel("alloc")), sel("initWithPCMFormat:frameCapacity:"), self.format, self.frames as Long)
-    if buffer == 0 then return
-    send1(buffer, sel("setFrameLength:"), self.frames as Long)
-    fin channels = send0(buffer, sel("floatChannelData"))
-    fin left = azPeek64(channels, 0)
-    fin right = azPeek64(channels, 8)
-    var i = 0
-    while i < self.frames {
-        azPokeF32(left, (i as Long) * 4, sample(self.mix, i * 2))
-        azPokeF32(right, (i as Long) * 4, sample(self.mix, i * 2 + 1))
-        i++
-    }
-    send2(self.player, sel("scheduleBuffer:completionHandler:"), buffer, 0)
-    send0(buffer, sel("release"))
+    queueStream(self.player, self.format, self.mix, self.frames)
     self.scheduled += self.frames as Long
     if self.capture != 0 {
         var frame = 0
@@ -229,11 +195,7 @@ func AudioOutput&.dopplerRatio(x: Double, y: Double, z: Double, vx: Double, vy: 
 /** Stops the sound and, when capturing, writes the capture. */
 func AudioOutput!.close() {
     if self.engine != 0 {
-        send0(self.player, sel("stop"))
-        send0(self.engine, sel("stop"))
-        send0(self.player, sel("release"))
-        send0(self.format, sel("release"))
-        send0(self.engine, sel("release"))
+        closeStream(self.engine, self.player, self.format)
         self.engine = 0
     }
     if self.capture != 0 {

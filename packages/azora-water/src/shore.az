@@ -37,7 +37,7 @@ import std.math
 import engine.core
 import engine.ecs
 import engine.io
-import engine.objc
+import engine.objc.device
 import engine.water.spectrum
 
 /** Shore map resolution and the number of ground rows sampled per frame when rebaking. */
@@ -109,8 +109,8 @@ pack OceanShore {
 
 impl OceanShore {
     dtor .() {
-        if self.near.texture != 0 then send0(self.near.texture, sel("release"))
-        if self.far.texture != 0 then send0(self.far.texture, sel("release"))
+        if self.near.texture != 0 then gfxRelease(self.near.texture)
+        if self.far.texture != 0 then gfxRelease(self.far.texture)
     }
 }
 

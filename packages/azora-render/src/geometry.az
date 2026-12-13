@@ -7,7 +7,7 @@ import engine.ecs
 import engine.gpu
 import engine.gpu.meshfile
 import engine.io
-import engine.objc
+import engine.objc.device
 import engine.scene
 
 /** Extra geometry for a Mesh3d, sharing one vertex buffer across all its instances. */
@@ -30,7 +30,7 @@ pack GeometryAsset {
 }
 
 impl GeometryAsset {
-    dtor .() { if self.buffer != 0 then send0(self.buffer,sel("release")) }
+    dtor .() { if self.buffer != 0 then gfxRelease(self.buffer) }
 }
 
 func geometryIndex(world: World!, name: String): Int {
@@ -80,7 +80,7 @@ func uploadGeometry(asset: GeometryAsset!, device: Long): Mesh {
         if bytes == 0 then return Mesh(0,0)
         defer { azFree(bytes) }
         for v: Int in 0..<asset.vertices.size then azPokeF32(bytes,(v as Long)*4,asset.vertices[v])
-        asset.buffer = send3(device,sel("newBufferWithBytes:length:options:"),bytes,(asset.vertices.size as Long)*4,0)
+        asset.buffer = gfxUploadBuffer(device, bytes,(asset.vertices.size as Long)*4,0)
         asset.count = asset.vertices.size/6
     }
     return .(asset.buffer,asset.count)
@@ -115,7 +115,7 @@ pack InstanceGeometry {
 }
 
 func invalidateGeometry(asset: GeometryAsset!) {
-    if asset.buffer != 0 then send0(asset.buffer,sel("release"))
+    if asset.buffer != 0 then gfxRelease(asset.buffer)
     asset.buffer = 0
     asset.reach = -1.0
 }

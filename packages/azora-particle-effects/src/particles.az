@@ -35,7 +35,7 @@ import engine.core
 import engine.math
 import engine.ecs
 import engine.scene
-import engine.objc
+import engine.objc.device
 import engine.objc.shader
 import engine.io
 
@@ -132,12 +132,12 @@ pack ParticlePipelines {
 
 impl ParticlePipelines {
     dtor .() {
-        if self.spawn != 0 then send0(self.spawn, sel("release"))
-        if self.fill != 0 then send0(self.fill, sel("release"))
-        if self.spawnEvents != 0 then send0(self.spawnEvents, sel("release"))
-        if self.update != 0 then send0(self.update, sel("release"))
-        if self.draw != 0 then send0(self.draw, sel("release"))
-        if self.additive != 0 then send0(self.additive, sel("release"))
+        if self.spawn != 0 then gfxRelease(self.spawn)
+        if self.fill != 0 then gfxRelease(self.fill)
+        if self.spawnEvents != 0 then gfxRelease(self.spawnEvents)
+        if self.update != 0 then gfxRelease(self.update)
+        if self.draw != 0 then gfxRelease(self.draw)
+        if self.additive != 0 then gfxRelease(self.additive)
         if self.block != 0 then azFree(self.block)
         if self.dark != 0 then azFree(self.dark)
         if self.sizes != 0 then azFree(self.sizes)
@@ -148,40 +148,40 @@ impl ParticlePipelines {
 func particleMetalReason(diagnostic: Long): String {
     fin failure = azPeek64(diagnostic, 0)
     if failure == 0 then return "no reason given"
-    return azCstring(send0(send0(failure, sel("localizedDescription")), sel("UTF8String")), 0)
+    return gfxDiagnostic(failure)
 }
 
 func particleKernel(device: Long, library: Long, name: String): Long {
-    fin function = send1(library, sel("newFunctionWithName:"), nsString(name))
+    fin function = gfxFunction(library, name)
     if function == 0 then return 0
-    fin pipeline = send2(device, sel("newComputePipelineStateWithFunction:error:"), function, 0)
-    send0(function, sel("release"))
+    fin pipeline = gfxComputePipeline(device, function, 0)
+    gfxRelease(function)
     return pipeline
 }
 
 /** The draw: colour premultiplied over what is there ([additive]: added to it), the drawable's depth attached, untested. */
 func particleDrawPipeline(device: Long, library: Long, additive: Bool): Long {
-    fin vertexStage = send1(library, sel("newFunctionWithName:"), nsString("particleVertex"))
-    fin fragmentStage = send1(library, sel("newFunctionWithName:"), nsString("particleFragment"))
+    fin vertexStage = gfxFunction(library, "particleVertex")
+    fin fragmentStage = gfxFunction(library, "particleFragment")
     defer {
-        if vertexStage != 0 then send0(vertexStage, sel("release"))
-        if fragmentStage != 0 then send0(fragmentStage, sel("release"))
+        if vertexStage != 0 then gfxRelease(vertexStage)
+        if fragmentStage != 0 then gfxRelease(fragmentStage)
     }
     if vertexStage == 0 || fragmentStage == 0 then return 0
-    fin descriptor = newObject("MTLRenderPipelineDescriptor")
-    defer { send0(descriptor, sel("release")) }
-    send1(descriptor, sel("setVertexFunction:"), vertexStage)
-    send1(descriptor, sel("setFragmentFunction:"), fragmentStage)
-    fin color = send1(send0(descriptor, sel("colorAttachments")), sel("objectAtIndexedSubscript:"), 0)
+    fin descriptor = gfxRenderPipelineDescriptor()
+    defer { gfxRelease(descriptor) }
+    gfxSetVertexFunction(descriptor, vertexStage)
+    gfxSetFragmentFunction(descriptor, fragmentStage)
+    fin color = gfxColor(descriptor, 0)
     // 80 = BGRA8, 252 = Depth32Float: the Engine's drawable pass.
-    send1(color, sel("setPixelFormat:"), 80)
-    send1(color, sel("setBlendingEnabled:"), 1)
-    send1(color, sel("setSourceRGBBlendFactor:"), 1)
-    send1(color, sel("setDestinationRGBBlendFactor:"), if additive then 1 else 5)
-    send1(color, sel("setSourceAlphaBlendFactor:"), 0)
-    send1(color, sel("setDestinationAlphaBlendFactor:"), 1)
-    send1(descriptor, sel("setDepthAttachmentPixelFormat:"), 252)
-    return send2(device, sel("newRenderPipelineStateWithDescriptor:error:"), descriptor, 0)
+    gfxSetPixelFormat(color, 80)
+    gfxSetBlendingEnabled(color, 1)
+    gfxSetSourceRGBBlendFactor(color, 1)
+    gfxSetDestinationRGBBlendFactor(color, if additive then 1 else 5)
+    gfxSetSourceAlphaBlendFactor(color, 0)
+    gfxSetDestinationAlphaBlendFactor(color, 1)
+    gfxSetDepthAttachmentPixelFormat(descriptor, 252)
+    return gfxRenderPipeline(device, descriptor, 0)
 }
 
 /** Compiles the particle stages for [device]; a failure prints why and leaves them not ready. */
@@ -204,7 +204,7 @@ func makeParticlePipelines(device: Long): ParticlePipelines {
     pipes.update = particleKernel(device, library, "particleUpdate")
     pipes.draw = particleDrawPipeline(device, library, false)
     pipes.additive = particleDrawPipeline(device, library, true)
-    send0(library, sel("release"))
+    gfxRelease(library)
     pipes.ready = pipes.spawn != 0 && pipes.fill != 0 && pipes.spawnEvents != 0 && pipes.update != 0 && pipes.draw != 0 && pipes.additive != 0
     return pipes
 }
@@ -282,9 +282,9 @@ impl ParticleSystem {
 
 /** Gives back the system's buffers and empties it; releasing twice is harmless. */
 func ParticleSystem!.release() {
-    if self.particles != 0 then send0(self.particles, sel("release"))
-    if self.counters != 0 then send0(self.counters, sel("release"))
-    if self.events != 0 then send0(self.events, sel("release"))
+    if self.particles != 0 then gfxRelease(self.particles)
+    if self.counters != 0 then gfxRelease(self.counters)
+    if self.events != 0 then gfxRelease(self.events)
     if self.state != 0 then azFree(self.state)
     self.particles = 0
     self.counters = 0
@@ -302,11 +302,15 @@ func particleSystem(device: Long, queue: Long, capacity: Int, onGpu: Bool, event
     var system: ParticleSystem = .(capacity: if capacity > 0 then capacity else 1, onGpu: onGpu)
     fin bytes = (system.capacity as Long) * particleBytes * (if onGpu then 1 else 3)
     // 32 = private storage (GPU only); 0 = shared, the CPU writes it.
-    system.particles = send2(device, sel("newBufferWithLength:options:"), bytes, if onGpu then 32 else 0)
-    system.counters = send2(device, sel("newBufferWithLength:options:"), 16, 0)
-    if system.counters != 0 then azPoke64(send0(system.counters, sel("contents")), 0, 0)
+    system.particles = gfxCreateBuffer(device, bytes, if onGpu then 32 else 0)
+    // Distinct storage bindings. Vulkan may require a 256-byte offset.
+    system.counters = gfxCreateBuffer(device, 512, 0)
+    if system.counters != 0 {
+        azPoke64(gfxContents(system.counters), 0, 0)
+        azPoke64(gfxContents(system.counters), 256, 0)
+    }
     system.eventsCapacity = if eventsCapacity > 0 then eventsCapacity else 1
-    system.events = send2(device, sel("newBufferWithLength:options:"), (system.eventsCapacity as Long) * particleEventBytes, 32)
+    system.events = gfxCreateBuffer(device, (system.eventsCapacity as Long) * particleEventBytes, 32)
     if !onGpu {
         system.state = azAlloc((system.capacity as Long) * 64)
         var i: Long = 0
@@ -315,25 +319,25 @@ func particleSystem(device: Long, queue: Long, capacity: Int, onGpu: Bool, event
             i++
         }
         var j: Long = 0
-        fin contents = send0(system.particles, sel("contents"))
+        fin contents = gfxContents(system.particles)
         while j < bytes {
             azPoke32(contents, j, 0)
             j += 4
         }
     } else if system.particles != 0 && queue != 0 {
         // Every slot dead until spawned: age 0 against life 0.
-        fin commands = send0(queue, sel("commandBuffer"))
-        fin blit = send0(commands, sel("blitCommandEncoder"))
+        fin commands = gfxCommandBuffer(queue)
+        fin blit = gfxBlitCommandEncoder(commands)
         particleFillBuffer(blit, system.particles, bytes)
-        send0(blit, sel("endEncoding"))
-        send0(commands, sel("commit"))
+        gfxEndEncoding(blit)
+        gfxCommit(commands)
     }
     return take system
 }
 
 /** Zeroes [bytes] of [buffer] on the GPU (`fillBuffer:range:value:`, the NSRange passed as two words). */
 func particleFillBuffer(blit: Long, buffer: Long, bytes: Long) {
-    send4(blit, sel("fillBuffer:range:value:"), buffer, 0, bytes, 0)
+    gfxFillBuffer(blit, buffer, 0, bytes, 0)
 }
 
 func particlePoke(block: Long, offset: Long, x: Double, y: Double, z: Double, w: Double) {
@@ -376,19 +380,19 @@ func writeParticleBlock(block: Long, emitter: ParticleEmitter&, view: ParticleVi
 func particleDispatch(pipes: ParticlePipelines&, commands: Long, kernel: Long, system: ParticleSystem&, threads: Int,
                       depth: Long, source: ParticleSystem&) {
     if threads <= 0 then return
-    fin encoder = send0(commands, sel("computeCommandEncoder"))
-    send1(encoder, sel("setComputePipelineState:"), kernel)
-    send3(encoder, sel("setBuffer:offset:atIndex:"), system.particles, 0, 0)
-    send3(encoder, sel("setBytes:length:atIndex:"), pipes.block, particleBlockBytes, 1)
+    fin encoder = gfxComputeCommandEncoder(commands)
+    gfxSetComputePipelineState(encoder, kernel)
+    gfxSetBuffer(encoder, system.particles, 0, 0)
+    gfxSetBytes(encoder, pipes.block, particleBlockBytes, 1)
     if kernel == pipes.update {
-        send3(encoder, sel("setBuffer:offset:atIndex:"), system.counters, 4, 2)
-        send3(encoder, sel("setBuffer:offset:atIndex:"), system.events, 0, 3)
-        if depth != 0 then send2(encoder, sel("setTexture:atIndex:"), depth, 0)
+        gfxSetBuffer(encoder, system.counters, 256, 2)
+        gfxSetBuffer(encoder, system.events, 0, 3)
+        if depth != 0 then gfxSetComputeTexture(encoder, depth, 0)
     } else {
-        send3(encoder, sel("setBuffer:offset:atIndex:"), system.counters, 0, 2)
+        gfxSetBuffer(encoder, system.counters, 0, 2)
         if kernel == pipes.spawnEvents {
-            send3(encoder, sel("setBuffer:offset:atIndex:"), source.counters, 4, 3)
-            send3(encoder, sel("setBuffer:offset:atIndex:"), source.events, 0, 4)
+            gfxSetBuffer(encoder, source.counters, 256, 3)
+            gfxSetBuffer(encoder, source.events, 0, 4)
         }
     }
     fin groups = ((threads + 255) / 256) as Long
@@ -398,8 +402,8 @@ func particleDispatch(pipes: ParticlePipelines&, commands: Long, kernel: Long, s
     azPoke64(pipes.sizes, 24, 256)
     azPoke64(pipes.sizes, 32, 1)
     azPoke64(pipes.sizes, 40, 1)
-    send2(encoder, sel("dispatchThreadgroups:threadsPerThreadgroup:"), pipes.sizes, pipes.sizes + 24)
-    send0(encoder, sel("endEncoding"))
+    gfxDispatch(encoder, pipes.sizes, pipes.sizes + 24)
+    gfxEndEncoding(encoder)
 }
 
 /** A uniform number in 0..<1 from the system's own sequence (Park-Miller, which never overflows a Long). */
@@ -431,9 +435,9 @@ func ParticleSystem!.simulate(pipes: ParticlePipelines&, emitter: ParticleEmitte
     if !pipes.ready || view.commands == 0 || self.particles == 0 then return
     writeParticleBlock(pipes.block, emitter, view, origin, self.capacity, self.active, spawned, self.frames, 0, 0, self.eventsCapacity)
     // This step's hits are counted from zero.
-    fin blit = send0(view.commands, sel("blitCommandEncoder"))
-    send4(blit, sel("fillBuffer:range:value:"), self.counters, 4, 4, 0)
-    send0(blit, sel("endEncoding"))
+    fin blit = gfxBlitCommandEncoder(view.commands)
+    gfxFillBuffer(blit, self.counters, 256, 4, 0)
+    gfxEndEncoding(blit)
     if box && !self.filled {
         particleDispatch(pipes, view.commands, pipes.fill, self, self.capacity, 0, self)
         self.filled = true
@@ -466,17 +470,17 @@ func ParticleSystem&.draw(pipes: ParticlePipelines&, emitter: ParticleEmitter&, 
     if !pipes.ready || encoder == 0 || self.particles == 0 || self.active <= 0 then return
     fin origin: Vec3 = .(view.eyeX, view.eyeY, view.eyeZ)
     writeParticleBlock(pipes.block, emitter, view, origin, self.capacity, self.active, 0, self.frames, 0, 0, self.eventsCapacity)
-    send1(encoder, sel("setRenderPipelineState:"), if additive then pipes.additive else pipes.draw)
-    send1(encoder, sel("setDepthStencilState:"), depthState)
+    gfxSetRenderPipelineState(encoder, if additive then pipes.additive else pipes.draw)
+    gfxSetDepthStencilState(encoder, depthState)
     fin offset: Long = if self.onGpu then 0 else (self.region as Long) * (self.capacity as Long) * particleBytes
-    send3(encoder, sel("setVertexBuffer:offset:atIndex:"), self.particles, offset, 0)
-    send3(encoder, sel("setVertexBytes:length:atIndex:"), pipes.block, particleBlockBytes, 1)
-    send3(encoder, sel("setVertexBytes:length:atIndex:"), if view.lights != 0 then view.lights else pipes.dark, 528, 2)
-    send3(encoder, sel("setFragmentBytes:length:atIndex:"), pipes.block, particleBlockBytes, 1)
-    send2(encoder, sel("setFragmentTexture:atIndex:"), depth, 0)
+    gfxSetVertexBuffer(encoder, self.particles, offset, 0)
+    gfxSetVertexBytes(encoder, pipes.block, particleBlockBytes, 1)
+    gfxSetVertexBytes(encoder, if view.lights != 0 then view.lights else pipes.dark, 528, 2)
+    gfxSetFragmentBytes(encoder, pipes.block, particleBlockBytes, 1)
+    gfxSetFragmentTexture(encoder, depth, 0)
     // 4 = triangle strip: four vertices a particle; only the active are instanced.
     fin instances = if emitter.spawn == .CameraBox then self.active else self.capacity
-    send4(encoder, sel("drawPrimitives:vertexStart:vertexCount:instanceCount:"), 4, 0, 4, instances as Long)
+    gfxDrawInstanced(encoder, 4, 0, 4, instances as Long)
 }
 
 /** The CPU path: the same spawning and motion, then the pool copied into the next of the three regions the GPU draws from. */
@@ -550,7 +554,7 @@ func simulateOnCpu(system: ParticleSystem!, emitter: ParticleEmitter&, view: Par
     }
     // Into the region the GPU finished with two frames ago.
     system.region = (system.region + 1) % 3
-    fin target = send0(system.particles, sel("contents")) + (system.region as Long) * (capacity as Long) * particleBytes
+    fin target = gfxContents(system.particles) + (system.region as Long) * (capacity as Long) * particleBytes
     for j: Int in 0..<capacity {
         fin from = (j as Long) * 64
         fin into = (j as Long) * particleBytes

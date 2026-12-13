@@ -31,7 +31,7 @@ import engine.ecs
 import engine.gpu
 import engine.io
 import engine.math
-import engine.objc
+import engine.objc.device
 import engine.objc.shader
 import engine.platform
 import engine.water.components
@@ -63,58 +63,57 @@ pack WaterGpu {
 
 impl WaterGpu {
     dtor .() {
-        if self.spectrum != 0 then send0(self.spectrum, sel("release"))
-        if self.fft != 0 then send0(self.fft, sel("release"))
-        if self.finalize != 0 then send0(self.finalize, sel("release"))
-        if self.ocean != 0 then send0(self.ocean, sel("release"))
-        if self.still != 0 then send0(self.still, sel("release"))
-        if self.reflectionColor != 0 then send0(self.reflectionColor, sel("release"))
-        if self.reflectionDepth != 0 then send0(self.reflectionDepth, sel("release"))
+        if self.spectrum != 0 then gfxRelease(self.spectrum)
+        if self.fft != 0 then gfxRelease(self.fft)
+        if self.finalize != 0 then gfxRelease(self.finalize)
+        if self.ocean != 0 then gfxRelease(self.ocean)
+        if self.still != 0 then gfxRelease(self.still)
+        if self.reflectionColor != 0 then gfxRelease(self.reflectionColor)
+        if self.reflectionDepth != 0 then gfxRelease(self.reflectionDepth)
     }
 }
 
 /** What Metal said went wrong, from the NSError at [failure]. */
 func waterMetalReason(failure: Long): String {
     fin issue = azPeek64(failure, 0)
-    return if issue == 0 then "no reason given" else azCstring(send0(send0(issue, sel("localizedDescription")), sel("UTF8String")), 0)
+    return if issue == 0 then "no reason given" else gfxDiagnostic(issue)
 }
 
 func waterKernel(device: Long, library: Long, name: String): Long {
-    fin function = send1(library, sel("newFunctionWithName:"), nsString(name))
+    fin function = gfxFunction(library, name)
     if function == 0 then return 0
-    defer { send0(function, sel("release")) }
-    return send2(device, sel("newComputePipelineStateWithFunction:error:"), function, 0)
+    defer { gfxRelease(function) }
+    return gfxComputePipeline(device, function, 0)
 }
 
 /** A render pipeline of [vertexName]/[fragmentName] from [library], drawing into the scene's colour and depth. */
 func waterSurfacePipeline(device: Long, library: Long, vertexName: String, fragmentName: String, depth: Bool = true): Long {
-    fin vertex = send1(library, sel("newFunctionWithName:"), nsString(vertexName))
-    fin fragment = send1(library, sel("newFunctionWithName:"), nsString(fragmentName))
-    fin descriptor = newObject("MTLRenderPipelineDescriptor")
+    fin vertex = gfxFunction(library, vertexName)
+    fin fragment = gfxFunction(library, fragmentName)
+    fin descriptor = gfxRenderPipelineDescriptor()
     defer {
-        if vertex != 0 then send0(vertex, sel("release"))
-        if fragment != 0 then send0(fragment, sel("release"))
-        send0(descriptor, sel("release"))
+        if vertex != 0 then gfxRelease(vertex)
+        if fragment != 0 then gfxRelease(fragment)
+        gfxRelease(descriptor)
     }
     if vertex == 0 || fragment == 0 then return 0
-    send1(descriptor, sel("setVertexFunction:"), vertex)
-    send1(descriptor, sel("setFragmentFunction:"), fragment)
-    send1(send1(send0(descriptor, sel("colorAttachments")), sel("objectAtIndexedSubscript:"), 0), sel("setPixelFormat:"), 80)
-    if depth then send1(descriptor, sel("setDepthAttachmentPixelFormat:"), 252)
+    gfxSetVertexFunction(descriptor, vertex)
+    gfxSetFragmentFunction(descriptor, fragment)
+    gfxSetPixelFormat(gfxColor(descriptor, 0), 80)
+    if depth then gfxSetDepthAttachmentPixelFormat(descriptor, 252)
     fin failure = azAlloc(8)
     defer { azFree(failure) }
     azPoke64(failure, 0, 0)
-    fin pipeline = send2(device, sel("newRenderPipelineStateWithDescriptor:error:"), descriptor, failure)
+    fin pipeline = gfxRenderPipeline(device, descriptor, failure)
     if pipeline == 0 then println("Azora Water: ${vertexName} pipeline failed: ${waterMetalReason(failure)}")
     return pipeline
 }
 
 /** A [width]² texture of [format] the GPU reads and writes, with mipmaps when [mipmapped]. */
 func waveTexture(device: Long, format: Long, width: Int, mipmapped: Bool): Long {
-    fin descriptor = send4(cls("MTLTextureDescriptor"), sel("texture2DDescriptorWithPixelFormat:width:height:mipmapped:"),
-        format, width as Long, width as Long, if mipmapped then 1 else 0)
-    send1(descriptor, sel("setUsage:"), waveReadWrite)
-    return send1(device, sel("newTextureWithDescriptor:"), descriptor)
+    fin descriptor = gfxTexture2D(format, width as Long, width as Long, if mipmapped then 1 else 0)
+    gfxSetUsage(descriptor, waveReadWrite)
+    return gfxCreateTexture(device, descriptor)
 }
 
 /** The water's programs for [device] in [world], compiled the first time. */
@@ -127,17 +126,17 @@ func waterGpuRow(world: World!, device: Long): Int {
         programs.spectrum = waterKernel(device, kernels, "waveSpectrum")
         programs.fft = waterKernel(device, kernels, "waveFft")
         programs.finalize = waterKernel(device, kernels, "waveFinalize")
-        send0(kernels, sel("release"))
+        gfxRelease(kernels)
     }
     fin surface = shaderLibrary(device, "ocean")
     if surface != 0 {
         programs.ocean = waterSurfacePipeline(device, surface, "oceanVertex", "oceanFragment")
-        send0(surface, sel("release"))
+        gfxRelease(surface)
     }
     programs.still = waveTexture(device, waveHalf4, 1, false)
     fin zero = azAlloc(16)
     for i: Int in 0..<4 then azPoke32(zero, (i * 4) as Long, 0)
-    azSendRegion(programs.still, sel("replaceRegion:mipmapLevel:withBytes:bytesPerRow:"), 0, 0, 0, 1, 1, 1, 0, zero, 8)
+    gfxUploadRegion(programs.still, 0, 0, 0, 1, 1, 1, 0, zero, 8)
     azFree(zero)
     fin row = storageLength<WaterGpu>(cache)
     storageInsert<WaterGpu>(cache, world.spawnResource("Water GPU"), take programs)
@@ -160,7 +159,7 @@ pack WaveCascadeGpu {
 impl WaveCascadeGpu {
     dtor .() {
         for texture in [self.h0, self.spectrumA, self.spectrumB, self.rowsA, self.rowsB, self.displacement, self.slopes, self.foamA, self.foamB] {
-            if texture != 0 then send0(texture, sel("release"))
+            if texture != 0 then gfxRelease(texture)
         }
     }
 }
@@ -224,7 +223,7 @@ func uploadSeaTiles(sim: SeaGpu!, sea: Sea&) {
         fin tile = sea.tiles[c].&
         if tile.size != n then continue
         for i: Int in 0..<(n * n * 4) then azPokeF32(bytes, (i * 4) as Long, tile.amplitudes[i])
-        azSendRegion(sim.cascades[c].h0, sel("replaceRegion:mipmapLevel:withBytes:bytesPerRow:"), 0, 0, 0, n as Long, n as Long, 1, 0,
+        gfxUploadRegion(sim.cascades[c].h0, 0, 0, 0, n as Long, n as Long, 1, 0,
             bytes, (n * 16) as Long)
     }
     sim.revision = sea.revision
@@ -256,7 +255,7 @@ func dispatchWaves(encoder: Long, sizes: Long, groupsX: Long, groupsY: Long, thr
     azPoke64(sizes, 24, threadsX)
     azPoke64(sizes, 32, threadsY)
     azPoke64(sizes, 40, 1)
-    send2(encoder, sel("dispatchThreadgroups:threadsPerThreadgroup:"), sizes, sizes + 24)
+    gfxDispatch(encoder, sizes, sizes + 24)
 }
 
 /**
@@ -277,55 +276,55 @@ func simulateSeaGpu(app: App!, programs: WaterGpu&, sea: Sea&, sim: SeaGpu!, foa
     fin share = exp(-1.0986122886681098 * dt / waveClamp(foam.persistence, 0.1, 30.0))
     sim.frame = app.framesRun
     sim.time = time
-    fin commands = send0(gpu.queue, sel("commandBuffer"))
+    fin commands = gfxCommandBuffer(gpu.queue)
     fin groups = ((n + 7) / 8) as Long
     for c: Int in 0..<waveCascades {
         fin maps = sim.cascades[c].&
         fin foamIn = if sim.foamFlip then maps.foamB else maps.foamA
         fin foamOut = if sim.foamFlip then maps.foamA else maps.foamB
-        fin encoder = send0(commands, sel("computeCommandEncoder"))
+        fin encoder = gfxComputeCommandEncoder(commands)
         pokeWaveParams(sim, sea, c, time, share, foam, false)
-        send1(encoder, sel("setComputePipelineState:"), programs.spectrum)
-        send2(encoder, sel("setTexture:atIndex:"), maps.h0, 0)
-        send2(encoder, sel("setTexture:atIndex:"), maps.spectrumA, 1)
-        send2(encoder, sel("setTexture:atIndex:"), maps.spectrumB, 2)
-        send3(encoder, sel("setBytes:length:atIndex:"), sim.params, 48, 0)
+        gfxSetComputePipelineState(encoder, programs.spectrum)
+        gfxSetComputeTexture(encoder, maps.h0, 0)
+        gfxSetComputeTexture(encoder, maps.spectrumA, 1)
+        gfxSetComputeTexture(encoder, maps.spectrumB, 2)
+        gfxSetBytes(encoder, sim.params, 48, 0)
         dispatchWaves(encoder, sim.sizes, groups, groups, 8, 8)
         // Rows, then columns: one threadgroup per line, with one lane per butterfly.
-        send1(encoder, sel("setComputePipelineState:"), programs.fft)
-        send2(encoder, sel("setTexture:atIndex:"), maps.spectrumA, 0)
-        send2(encoder, sel("setTexture:atIndex:"), maps.spectrumB, 1)
-        send2(encoder, sel("setTexture:atIndex:"), maps.rowsA, 2)
-        send2(encoder, sel("setTexture:atIndex:"), maps.rowsB, 3)
+        gfxSetComputePipelineState(encoder, programs.fft)
+        gfxSetComputeTexture(encoder, maps.spectrumA, 0)
+        gfxSetComputeTexture(encoder, maps.spectrumB, 1)
+        gfxSetComputeTexture(encoder, maps.rowsA, 2)
+        gfxSetComputeTexture(encoder, maps.rowsB, 3)
         dispatchWaves(encoder, sim.sizes, n as Long, 1, 128, 1)
         pokeWaveParams(sim, sea, c, time, share, foam, true)
-        send3(encoder, sel("setBytes:length:atIndex:"), sim.params, 48, 0)
-        send2(encoder, sel("setTexture:atIndex:"), maps.rowsA, 0)
-        send2(encoder, sel("setTexture:atIndex:"), maps.rowsB, 1)
-        send2(encoder, sel("setTexture:atIndex:"), maps.spectrumA, 2)
-        send2(encoder, sel("setTexture:atIndex:"), maps.spectrumB, 3)
+        gfxSetBytes(encoder, sim.params, 48, 0)
+        gfxSetComputeTexture(encoder, maps.rowsA, 0)
+        gfxSetComputeTexture(encoder, maps.rowsB, 1)
+        gfxSetComputeTexture(encoder, maps.spectrumA, 2)
+        gfxSetComputeTexture(encoder, maps.spectrumB, 3)
         dispatchWaves(encoder, sim.sizes, n as Long, 1, 128, 1)
-        send1(encoder, sel("setComputePipelineState:"), programs.finalize)
-        send2(encoder, sel("setTexture:atIndex:"), maps.spectrumA, 0)
-        send2(encoder, sel("setTexture:atIndex:"), maps.spectrumB, 1)
-        send2(encoder, sel("setTexture:atIndex:"), maps.displacement, 2)
-        send2(encoder, sel("setTexture:atIndex:"), maps.slopes, 3)
-        send2(encoder, sel("setTexture:atIndex:"), foamIn, 4)
-        send2(encoder, sel("setTexture:atIndex:"), foamOut, 5)
+        gfxSetComputePipelineState(encoder, programs.finalize)
+        gfxSetComputeTexture(encoder, maps.spectrumA, 0)
+        gfxSetComputeTexture(encoder, maps.spectrumB, 1)
+        gfxSetComputeTexture(encoder, maps.displacement, 2)
+        gfxSetComputeTexture(encoder, maps.slopes, 3)
+        gfxSetComputeTexture(encoder, foamIn, 4)
+        gfxSetComputeTexture(encoder, foamOut, 5)
         dispatchWaves(encoder, sim.sizes, groups, groups, 8, 8)
-        send0(encoder, sel("endEncoding"))
-        fin blit = send0(commands, sel("blitCommandEncoder"))
-        send1(blit, sel("generateMipmapsForTexture:"), maps.displacement)
-        send1(blit, sel("generateMipmapsForTexture:"), maps.slopes)
-        send1(blit, sel("generateMipmapsForTexture:"), foamOut)
-        send0(blit, sel("endEncoding"))
+        gfxEndEncoding(encoder)
+        fin blit = gfxBlitCommandEncoder(commands)
+        gfxMipmaps(blit, maps.displacement)
+        gfxMipmaps(blit, maps.slopes)
+        gfxMipmaps(blit, foamOut)
+        gfxEndEncoding(blit)
     }
-    send0(commands, sel("commit"))
+    gfxCommit(commands)
     sim.foamFlip = !sim.foamFlip
     sim.ready = true
     if gpu.timing {
-        send0(commands, sel("waitUntilCompleted"))
-        gpu.gpuSeconds += azSendD0(commands, sel("GPUEndTime")) - azSendD0(commands, sel("GPUStartTime"))
+        gfxWaitUntilCompleted(commands)
+        gpu.gpuSeconds += gfxEndTime(commands) - gfxStartTime(commands)
     }
 }
 

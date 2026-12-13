@@ -1,0 +1,11 @@
+module engine.objc.raster
+
+bridge .C {
+    func imageBitmap(path: String, metrics: Long): Long
+    func bitmapBytes(bitmap: Long): Long
+    func dropBitmap(bitmap: Long)
+    func makeTextLine(text: String, size: Double, scratch: Long, font: String): Long
+    func dropLine(line: Long)
+    func textBitmap(line: Long, pw: Long, ph: Long, scale: Double, descent: Double): Long
+    func inkCenter(line: Long, scratch: Long, midY: Double): Double
+}

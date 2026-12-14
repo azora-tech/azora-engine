@@ -55,9 +55,9 @@ pack Neighbors {
 /** Room for [capacity] neighbours. */
 func neighborsNew(capacity: Int): Neighbors {
     fin room = intMax(capacity, 0)
-    var xs: Array<Int> = Array::fill<Int>(room)
-    var ys: Array<Int> = Array::fill<Int>(room)
-    return .(xs, ys, 0)
+    var xs: Array<Int> = .() * room
+    var ys: Array<Int> = .() * room
+    return .(take xs, take ys, 0)
 }
 
 impl Neighbors {
@@ -161,7 +161,7 @@ func squareDirectionAt(index: Int): SquareDirection {
 // ── Lattice-aware neighbours ────────────────────────────────────────────
 
 /** How many neighbours a cell of this lattice has. */
-func neighborCount(geo: TilemapGeometry, includeDiagonals: Bool): Int {
+func neighborCount(geo: TilemapGeometry&, includeDiagonals: Bool): Int {
     when geo.kind {
         .Hexagon(system) -> { return 6 }
         else -> {
@@ -178,7 +178,7 @@ func neighborCount(geo: TilemapGeometry, includeDiagonals: Bool): Int {
  * `0 .. 7` clockwise from north, or `0 .. 3` over the edges alone when
  * diagonals are excluded.
  */
-func neighborAt(geo: TilemapGeometry, pos: TilePos, index: Int, includeDiagonals: Bool): TilePos {
+func neighborAt(geo: TilemapGeometry&, pos: TilePos, index: Int, includeDiagonals: Bool): TilePos {
     when geo.kind {
         .Hexagon(system) -> {
             return hexNeighborAt(pos, system, index)
@@ -192,7 +192,7 @@ func neighborAt(geo: TilemapGeometry, pos: TilePos, index: Int, includeDiagonals
 }
 
 /** Every neighbour of [pos], whether or not it lies on the map. */
-func neighborsOf(geo: TilemapGeometry, pos: TilePos, includeDiagonals: Bool): Neighbors {
+func neighborsOf(geo: TilemapGeometry&, pos: TilePos, includeDiagonals: Bool): Neighbors {
     fin total = neighborCount(geo, includeDiagonals)
     var found = neighborsNew(total)
     var i = 0
@@ -204,7 +204,7 @@ func neighborsOf(geo: TilemapGeometry, pos: TilePos, includeDiagonals: Bool): Ne
 }
 
 /** Every neighbour of [pos] that lies on the map. */
-func neighborsWithin(geo: TilemapGeometry, pos: TilePos, includeDiagonals: Bool): Neighbors {
+func neighborsWithin(geo: TilemapGeometry&, pos: TilePos, includeDiagonals: Bool): Neighbors {
     fin total = neighborCount(geo, includeDiagonals)
     var found = neighborsNew(total)
     var i = 0
@@ -222,7 +222,7 @@ func neighborsWithin(geo: TilemapGeometry, pos: TilePos, includeDiagonals: Bool)
  * This is the admissible heuristic a pathfinder wants: hex distance on a hex
  * lattice, Chebyshev where diagonals are allowed, Manhattan where they are not.
  */
-func tileDistance(geo: TilemapGeometry, from: TilePos, to: TilePos, includeDiagonals: Bool): Int {
+func tileDistance(geo: TilemapGeometry&, from: TilePos, to: TilePos, includeDiagonals: Bool): Int {
     when geo.kind {
         .Hexagon(system) -> {
             return hexDistanceBetween(from, to, system)
@@ -235,7 +235,7 @@ func tileDistance(geo: TilemapGeometry, from: TilePos, to: TilePos, includeDiago
 }
 
 /** True when [a] and [b] touch on this lattice. */
-func tilesAdjacent(geo: TilemapGeometry, a: TilePos, b: TilePos, includeDiagonals: Bool): Bool {
+func tilesAdjacent(geo: TilemapGeometry&, a: TilePos, b: TilePos, includeDiagonals: Bool): Bool {
     return if a.same(b) then false else neighborsOf(geo, a, includeDiagonals).contains(b)
 }
 
@@ -245,7 +245,7 @@ func tilesAdjacent(geo: TilemapGeometry, a: TilePos, b: TilePos, includeDiagonal
  * On a hex lattice this is the hex range; elsewhere it is the square ring set,
  * which with diagonals is a box and without one is a diamond.
  */
-func tilesWithin(geo: TilemapGeometry, center: TilePos, radius: Int, includeDiagonals: Bool): Neighbors {
+func tilesWithin(geo: TilemapGeometry&, center: TilePos, radius: Int, includeDiagonals: Bool): Neighbors {
     var found = neighborsNew(intMax(radius, 0) * 8 + 1)
     if radius < 0 then return found
     when geo.kind {

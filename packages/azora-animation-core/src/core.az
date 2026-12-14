@@ -261,8 +261,8 @@ func animWrap(value: Double, period: Double): Double {
 
 /** An empty track with room for [capacity] keyframes. */
 func<T> trackNew(name: String, capacity: Int): Track<T> {
-    var keys: Array<Keyframe<T>> = Array::fill<Keyframe<T>>(animCapacity(capacity))
-    return Track<T>(name, keys, 0)
+    var keys: Array<Keyframe<T>> = .() * animCapacity(capacity)
+    return Track<T>(name, take keys, 0)
 }
 
 func animCapacity(capacity: Int): Int = if capacity > 0 then capacity else 0
@@ -277,9 +277,9 @@ func animCapacity(capacity: Int): Int = if capacity > 0 then capacity else 0
 func<T> trackInsert(track: Track<T>!, key: Keyframe<T>): Int {
     if track.count >= track.keys.size {
         fin room = if track.keys.size * 2 > 4 then track.keys.size * 2 else 4
-        var grown: Array<Keyframe<T>> = Array::fill<Keyframe<T>>(room)
+        var grown: Array<Keyframe<T>> = .() * room
         for i: Int in 0..<track.count then grown[i] = track.keys[i]
-        track.keys = grown
+        track.keys = take grown
     }
 
     var at = track.count
@@ -304,9 +304,9 @@ func<T> trackInsert(track: Track<T>!, key: Keyframe<T>): Int {
 }
 
 /** Adds a keyframe at [time] holding [value]. */
-func<T> trackKey(track: Track<T>!, time: Double, value: T, mode: Interpolation): Int = trackInsert<T>(track, .(time, value, mode))
+func<T> trackKey(track: Track<T>!, time: Double, value: T, mode: Interpolation): Int = trackInsert<T>(track, .(time, take value, mode))
 
-/** The keyframe at [index], or the first one when the index is out of range. */
+/** Clamps [index] to the nearest key on a nonempty track. */
 func<T> trackAt(track: Track<T>&, index: Int): Keyframe<T> {
     fin safe = when true {
         track.count <= 0 -> 0
@@ -382,17 +382,17 @@ pack RealTrack {
 
 /** An empty scalar track with room for [capacity] keyframes. */
 func realTrackNew(name: String, capacity: Int): RealTrack {
-    var keys: Array<RealKeyframe> = Array::fill<RealKeyframe>(animCapacity(capacity))
-    return .(name, keys, 0)
+    var keys: Array<RealKeyframe> = .() * animCapacity(capacity)
+    return .(name, take keys, 0)
 }
 
 /** Inserts a key at its place in time, keeping the track sorted. */
 func realTrackKey(track: RealTrack!, time: Double, value: Double, mode: Interpolation): Int {
     if track.count >= track.keys.size {
         fin room = if track.keys.size * 2 > 4 then track.keys.size * 2 else 4
-        var grown: Array<RealKeyframe> = Array::fill<RealKeyframe>(room)
+        var grown: Array<RealKeyframe> = .() * room
         for i: Int in 0..<track.count then grown[i] = track.keys[i]
-        track.keys = grown
+        track.keys = take grown
     }
 
     var at = track.count
@@ -466,16 +466,16 @@ func sampleReal(track: RealTrack&, time: Double): Double {
 /** A clip of [duration] seconds. */
 func animationClip(name: String, duration: Double, loopMode: LoopMode): AnimationClip {
     var events: Array<AnimationEvent> = []
-    return .(name, animMax(duration, 0.0), loopMode, events, 0)
+    return .(name, animMax(duration, 0.0), loopMode, take events, 0)
 }
 
 /** Adds an event at [time], keeping the event list sorted. */
 func clipEvent(clip: AnimationClip!, time: Double, name: String, payload: Int): Int {
     if clip.eventCount >= clip.events.size {
         fin room = if clip.events.size * 2 > 4 then clip.events.size * 2 else 4
-        var grown: Array<AnimationEvent> = Array::fill<AnimationEvent>(room)
+        var grown: Array<AnimationEvent> = .() * room
         for i: Int in 0..<clip.eventCount then grown[i] = clip.events[i]
-        clip.events = grown
+        clip.events = take grown
     }
 
     var at = clip.eventCount
@@ -564,10 +564,10 @@ func clipProgress(clip: AnimationClip&, elapsed: Double): Double {
 // ── Players ─────────────────────────────────────────────────────────────
 
 /** A player positioned at the start of [clip], stopped. */
-func animationPlayer(clip: AnimationClip): AnimationPlayer = .(clip, 0.0, 1.0, .Stopped, BlendWeight(1.0), 0.0)
+func animationPlayer(clip: AnimationClip): AnimationPlayer = .(take clip, 0.0, 1.0, .Stopped, BlendWeight(1.0), 0.0)
 
 /** A player positioned at the start of [clip], already playing. */
-func playingPlayer(clip: AnimationClip): AnimationPlayer = .(clip, 0.0, 1.0, .Playing, BlendWeight(1.0), 0.0)
+func playingPlayer(clip: AnimationClip): AnimationPlayer = .(take clip, 0.0, 1.0, .Playing, BlendWeight(1.0), 0.0)
 
 func blendWeight(value: Double): BlendWeight = .(animClamp01(value))
 
@@ -585,6 +585,7 @@ impl AnimationPlayer {
     }
 
     func !.pause() {
+        self.previous = self.elapsed
         if self.state == .Playing then self.state = PlaybackState.Paused
     }
 
@@ -597,15 +598,15 @@ impl AnimationPlayer {
 
     /** Moves the clock to [time] without playing, for scrubbing a timeline. */
     func !.seek(time: Double) {
-        self.previous = self.elapsed
         self.elapsed = animMax(time, 0.0)
+        self.previous = self.elapsed
     }
 
     /** The time within the clip the player is currently at. */
     func &.localTime(): Double = clipLocalTime(self.clip, self.elapsed)
 
     /** The player's progress through its clip, `0 .. 1`. */
-    func !.progress(): Double = clipProgress(self.clip, self.elapsed)
+    func &.progress(): Double = clipProgress(self.clip, self.elapsed)
 
     func &.direction(): PlaybackDirection = clipDirection(self.clip, self.elapsed)
 
@@ -620,8 +621,8 @@ impl AnimationPlayer {
      * jumping forward by however long it was paused.
      */
     func !.advance(dt: Double): PlaybackState {
-        if self.state != .Playing then return self.state
         self.previous = self.elapsed
+        if self.state != .Playing then return self.state
         self.elapsed += dt * self.speed
         if clipHasEnded(self.clip, self.elapsed) {
             self.elapsed = self.clip.duration
@@ -631,41 +632,49 @@ impl AnimationPlayer {
     }
 }
 
-/**
- * The first event the player crossed on its last [advance].
- *
- * Events are reported from the window between the previous clock and the
- * current one, so one is never missed by a long frame and never fired twice by
- * a short one — the two failures that make animation-driven sound and damage
- * unreliable.
- */
-func playerEvent(player: AnimationPlayer&): EventFire {
-    fin clip = player.clip
-    if clip.eventCount <= 0 || player.elapsed <= player.previous then return EventFire.Silent
-    // A frame long enough to cover the whole clip crosses every event, and does
-    // so without the local times differing — one full period lands back on the
-    // instant it started from, which a plain window comparison reads as no
-    // movement at all.
-    fin wholeClip = player.elapsed - player.previous >= clip.duration
-    fin from = clipLocalTime(clip, player.previous)
-    fin to = clipLocalTime(clip, player.elapsed)
-
-    for i: Int in 0..<clip.eventCount {
-        fin event = clip.events[i]
-        fin crossed = when true {
-            wholeClip -> true
-            to >= from -> event.time > from && event.time <= to
-            // The clip wrapped, so the window is two pieces: the tail of the
-            // clip and the head of the next pass.
-            else -> event.time > from || event.time <= to
-        }
-        if crossed then return EventFire.Fired(event.name, event.payload, event.time)
-    }
-    return EventFire.Silent
+/** Forward distance to the next occurrence, excluding the starting instant. */
+func nextMarkerDistance(phase: Double, marker: Double, period: Double): Double {
+    fin distance = marker - phase
+    return if distance > 0.0 then distance else distance + period
 }
 
-/** True when [fire] reported an event. */
-func eventFired(fire: EventFire): Bool {
+/**
+ * Reports the earliest event in (previous, elapsed]. A repeat can cross the
+ * tail before the head. Ping-pong has two occurrences per period for interior
+ * markers. Comparing distances keeps work bounded even across many cycles.
+ */
+func playerEvent(player: AnimationPlayer&): EventFire {
+    fin clip = player.clip.&
+    fin delta = player.elapsed - player.previous
+    if clip.eventCount <= 0 || delta <= 0.0 || clip.duration <= animEpsilon then return EventFire.Silent
+
+    fin period = if clip.loopMode == .PingPong then 2.0 * clip.duration else clip.duration
+    fin phase = animWrap(player.previous, period)
+    var first = -1
+    var best = delta
+    for i: Int in 0..<clip.eventCount {
+        fin time = clip.events[i].time
+        if time >= 0.0 && time <= clip.duration {
+            var distance = time - player.previous
+            if clip.loopMode == .Repeat || clip.loopMode == .PingPong {
+                distance = nextMarkerDistance(phase, time, period)
+                if clip.loopMode == .PingPong {
+                    distance = animMin(distance, nextMarkerDistance(phase, period - time, period))
+                }
+            }
+            if distance > 0.0 && distance <= delta && (first < 0 || distance < best) {
+                best = distance
+                first = i
+            }
+        }
+    }
+    if first < 0 then return EventFire.Silent
+    fin event = clip.events[first]
+    return EventFire.Fired(event.name, event.payload, event.time)
+}
+
+/** True when the previous playback step crossed a marker. */
+func eventFired(fire: EventFire&): Bool {
     return when fire {
         .Fired(name, payload, at) -> true
         else -> false
@@ -673,7 +682,7 @@ func eventFired(fire: EventFire): Bool {
 }
 
 /** The name of a fired event, or the empty string. */
-func eventName(fire: EventFire): String {
+func eventName(fire: EventFire&): String {
     return when fire {
         .Fired(name, payload, at) -> name
         else -> ""
@@ -684,8 +693,8 @@ func eventName(fire: EventFire): String {
 
 /** An empty timeline with room for [capacity] players. */
 func timelineNew(name: String, capacity: Int): Timeline {
-    var players: Array<AnimationPlayer> = Array::fill<AnimationPlayer>(animCapacity(capacity))
-    return .(name, players, 0, 1.0, .Stopped)
+    var players: Array<AnimationPlayer> = .() * animCapacity(capacity)
+    return .(name, take players, 0, 1.0, .Stopped)
 }
 
 impl Timeline {
@@ -693,44 +702,44 @@ impl Timeline {
     func !.add(player: AnimationPlayer): Int {
         if self.count >= self.players.size {
             fin room = if self.players.size * 2 > 4 then self.players.size * 2 else 4
-            var grown: Array<AnimationPlayer> = Array::fill<AnimationPlayer>(room)
-            for i: Int in 0..<self.count then grown[i] = self.players[i]
-            self.players = grown
+            var grown: Array<AnimationPlayer> = .() * room
+            for i: Int in 0..<self.count then grown[i] = take self.players[i]
+            self.players = take grown
         }
-        self.players[self.count] = player
+        self.players[self.count] = take player
         self.count++
         return self.count - 1
     }
 
-    /** The player at [index], or the first one. */
-    func &.at(index: Int): AnimationPlayer {
+    /** Borrows the nearest player on a nonempty timeline. */
+    func &.at(index: Int): AnimationPlayer&|self| {
         fin safe = when true {
             self.count <= 0 -> 0
             index < 0 -> 0
             index >= self.count -> self.count - 1
             else -> index
         }
-        return self.players[safe]
+        return self.players[safe].&
     }
 
     /** Starts every player from the beginning. */
     func !.play() {
-        for i in 0..(self.count - 1) then self.players[i].play()
+        for i in 0..<self.count then self.players[i].play()
         self.state = PlaybackState.Playing
     }
 
     func !.pause() {
-        for i in 0..(self.count - 1) then self.players[i].pause()
+        for i in 0..<self.count then self.players[i].pause()
         self.state = PlaybackState.Paused
     }
 
     func !.resume() {
-        for i in 0..(self.count - 1) then self.players[i].resume()
+        for i in 0..<self.count then self.players[i].resume()
         self.state = PlaybackState.Playing
     }
 
     func !.stop() {
-        for i in 0..(self.count - 1) then self.players[i].stop()
+        for i in 0..<self.count then self.players[i].stop()
         self.state = PlaybackState.Stopped
     }
 
@@ -744,7 +753,7 @@ impl Timeline {
     func !.advance(dt: Double): PlaybackState {
         if self.state != .Playing then return self.state
         var allDone = true
-        for i in 0..(self.count - 1) {
+        for i in 0..<self.count {
             if self.players[i].advance(dt * self.timeScale) != .Finished then allDone = false
         }
         if allDone && self.count > 0 then self.state = PlaybackState.Finished
@@ -753,8 +762,8 @@ impl Timeline {
 
     /** The longest clip on the timeline. */
     func &.duration(): Double {
-        var longest = 0.0
-        for i in 0..(self.count - 1) then longest = animMax(longest, self.players[i].clip.duration)
+        var longest: Double = 0.0
+        for i in 0..<self.count then longest = animMax(longest, self.players[i].clip.duration)
         return longest
     }
 }
@@ -768,11 +777,15 @@ impl Timeline {
  * it, which shows up as a pose that sags toward the origin — so normalising is
  * done once here rather than being remembered at every blend site.
  */
-func normalizeWeights(weights: Array<Double>, count: Int) {
-    var total = 0.0
-    for i in 0..(count - 1) then total += animMax(weights[i], 0.0)
+func normalizeWeights(weights: Array<Double>!, count: Int) {
+    fin limit = if count < weights.size then animCapacity(count) else weights.size
+    var total: Double = 0.0
+    for i in 0..<limit {
+        weights[i] = animMax(weights[i], 0.0)
+        total += weights[i]
+    }
     if total <= animEpsilon then return
-    for i in 0..(count - 1) then weights[i] = animMax(weights[i], 0.0) / total
+    for i in 0..<limit then weights[i] = weights[i] / total
 }
 
 /** The contribution of [player] to a blend, `0` when it is not active. */
@@ -888,14 +901,14 @@ test "a timeline drives its players as one" {
 }
 
 test "weights normalise to one" {
-    var weights: Array<Double> = Array::fill<Double>(3)
+    var weights: Array<Double> = .() * 3
     weights[0] = 1.0
     weights[1] = 2.0
     weights[2] = 1.0
     normalizeWeights(weights, 3)
     assert animAbs(weights[0] - 0.25) < 0.001 && animAbs(weights[1] - 0.5) < 0.001 panic "weights must be scaled to sum to one"
 
-    var zeroed: Array<Double> = Array::fill<Double>(2)
+    var zeroed: Array<Double> = .() * 2
     zeroed[0] = 0.0
     zeroed[1] = 0.0
     normalizeWeights(zeroed, 2)

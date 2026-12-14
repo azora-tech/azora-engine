@@ -1,0 +1,4 @@
+{
+    "project": {"name": "tilemap-animation", "version": "0.1.0", "entry": "main.az", "src": "src"},
+    "dependencies": {"azora-tilemap": {}, "azora-animation-core": {}, "azora-animation-2d": {}}
+}

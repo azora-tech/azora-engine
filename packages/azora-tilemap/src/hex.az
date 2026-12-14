@@ -372,9 +372,9 @@ func hexNeighborAt(pos: TilePos, system: HexCoordSystem, index: Int): TilePos {
 /** An empty path with room for [capacity] coordinates. */
 func hexPathNew(capacity: Int): HexPath {
     fin room = intMax(capacity, 0)
-    var q: Array<Int> = Array::fill<Int>(room)
-    var r: Array<Int> = Array::fill<Int>(room)
-    return .(q, r, 0)
+    var q: Array<Int> = .() * room
+    var r: Array<Int> = .() * room
+    return .(take q, take r, 0)
 }
 
 impl HexPath {
@@ -480,13 +480,16 @@ func hexSpiral(center: HexAxial, radius: Int): HexPath {
 func hexRange(center: TilePos, system: HexCoordSystem, radius: Int): HexPath = hexSpiral(hexToAxial(center, system), radius)
 
 test "axial and offset coordinates round-trip in every system" {
-    var systems: Array<HexCoordSystem> = Array::fill<HexCoordSystem>(4)
+    var systems: Array<HexCoordSystem> = .() * 6
     systems[0] = HexCoordSystem.RowEven
     systems[1] = HexCoordSystem.RowOdd
     systems[2] = HexCoordSystem.ColumnEven
     systems[3] = HexCoordSystem.ColumnOdd
 
-    for s: Int in 0..<4 {
+    systems[4] = HexCoordSystem.Row
+    systems[5] = HexCoordSystem.Column
+
+    for s: Int in 0..<systems.size {
         for y: Int in -4..4 {
             for x: Int in -4..4 {
                 fin pos: TilePos = .(x, y)

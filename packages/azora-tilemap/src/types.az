@@ -695,20 +695,20 @@ func anchorShifts(anchor: TilemapAnchor): Bool {
 
 /** Allocates a row-major `width * height` plane filled with [value]. */
 func intGridFill(width: Int, height: Int, value: Int): Array<Int> {
-    fin count = intMax(width * height, 0)
-    var cells: Array<Int> = Array::fill<Int>(count)
+    fin count = if width <= 0 || height <= 0 then 0 else width * height
+    var cells: Array<Int> = .() * count
     for i: Int in 0..<count then cells[i] = value
     return cells
 }
 
 /** Overwrites every cell of [cells] with [value]. */
-func intGridClear(cells: Array<Int>, value: Int) {
+func intGridClear(cells: Array<Int>!, value: Int) {
     for i: Int in 0..<cells.size then cells[i] = value
 }
 
 /** Copies [count] cells of [source] into a fresh plane of [capacity] cells. */
-func intGridResize(source: Array<Int>, count: Int, capacity: Int, value: Int): Array<Int> {
-    var grown: Array<Int> = Array::fill<Int>(intMax(capacity, 0))
+func intGridResize(source: Array<Int>&, count: Int, capacity: Int, value: Int): Array<Int> {
+    var grown: Array<Int> = .() * intMax(capacity, 0)
     for i: Int in 0..<grown.size {
         if i < count && i < source.size then grown[i] = source[i] else grown[i] = value
     }
@@ -742,4 +742,15 @@ test "a lookup distinguishes an empty cell from an absent one" {
     assert !tileLookupOffMap(.Empty) panic "an empty cell is still on the map"
     assert tileLookupOffMap(.OutOfBounds) panic "an off-map read must be distinguishable"
     assert tileLookupIndex(.Tile(7, 0, tileTintNone)) == 7 panic "a present tile must report its index"
+}
+
+test "integer planes clear in place and resize without aliasing the source" {
+    assert intGridFill(-2, -3, 7).size == 0 panic "invalid dimensions"
+    var source = intGridFill(2, 2, 7)
+    fin grown = intGridResize(source, 3, 6, -1)
+    intGridClear(source, 0)
+    assert source[0] == 0 && source[3] == 0 panic "in-place clear"
+    assert grown[0] == 7 && grown[2] == 7 && grown[3] == -1 && grown[5] == -1 panic "copy and padding"
+    assert intGridResize(grown, 99, -1, 0).size == 0 panic "negative capacity"
+    assert intGridResize(grown, 99, 2, 0).size == 2 panic "shrink"
 }

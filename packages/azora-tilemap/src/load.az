@@ -23,7 +23,7 @@
 module engine.tilemap.load
 
 import std.container.array
-import std.string.string
+import std.string
 import engine.io
 import engine.tilemap.types
 import engine.tilemap.storage
@@ -37,7 +37,7 @@ func asciiCodeOf(ch: String): Int {
 }
 
 /** Tiled's horizontal-mirror bit. */
-inline fin gidFlipX = 0x80000000
+inline fin gidFlipX = (-2147483647 - 1)
 /** Tiled's vertical-mirror bit. */
 inline fin gidFlipY = 0x40000000
 /** Tiled's anti-diagonal mirror bit. */
@@ -267,7 +267,7 @@ test "global tile ids round-trip through their mirror bits" {
 
 test "a comma-separated layer loads whatever an editor wrote" {
     // Deliberately ragged: newlines, spaces and a trailing separator.
-    fin source = textBlob("1,2,0,\n 4, 0 ,3,\n")
+    var source = textBlob("1,2,0,\n 4, 0 ,3,\n")
     fin layer = layerFromCsv("ground", source, .(3, 2)) catch tileLayerNew("", .(1, 1))
     assert layerIndexAt(layer, .(0, 0)) == 0 panic "id 1 is tile 0"
     assert layerIndexAt(layer, .(1, 0)) == 1 panic "id 2 is tile 1"
@@ -279,7 +279,7 @@ test "a comma-separated layer loads whatever an editor wrote" {
 }
 
 test "a short or over-long source is refused rather than half-loaded" {
-    fin short = textBlob("1,2,3")
+    var short = textBlob("1,2,3")
     var truncated = false
     try {
         layerFromCsv("ground", short, .(4, 4))
@@ -289,7 +289,7 @@ test "a short or over-long source is refused rather than half-loaded" {
     assert truncated panic "a source with too few cells must fail"
     short.release()
 
-    fin long = textBlob("1,2,3,4,5")
+    var long = textBlob("1,2,3,4,5")
     var overrun = false
     try {
         layerFromCsv("ground", long, .(2, 2))
@@ -307,11 +307,41 @@ test "a layer survives a round trip through comma-separated text" {
     layerPut(layer, .(2, 1), 7)
 
     fin text = layerToCsv(layer)
-    fin blob = textBlob(text)
+    var blob = textBlob(text)
     fin copy = layerFromCsv("copy", blob, .(3, 2)) catch tileLayerNew("", .(1, 1))
     assert layerIndexAt(copy, .(0, 0)) == 4 panic "the tile index must survive the round trip"
     assert layerFlipAt(copy, .(0, 0)).x panic "the mirror must survive the round trip"
     assert layerIndexAt(copy, .(2, 1)) == 7 panic "the last cell must survive"
     assert layerIndexAt(copy, .(1, 1)) == tileEmpty panic "empty cells must stay empty"
     blob.release()
+}
+
+test "all mirror combinations preserve the high bit and the tile index" {
+    for bits: Int in 0..<8 {
+        var flags = 0
+        if (bits & 1) != 0 then flags = flags | cellFlipX
+        if (bits & 2) != 0 then flags = flags | cellFlipY
+        if (bits & 4) != 0 then flags = flags | cellFlipD
+        fin decoded = decodeGid(encodeGid(gidIndexMask - 1, flags))
+        assert decoded.flags == flags && decoded.index == gidIndexMask - 1 panic "mirror bits"
+        assert encodeGid(tileEmpty, flags) == 0 panic "empty tile"
+    }
+}
+
+test "packed cells respect offsets, width, byte order and the empty sentinel" {
+    var source = textBlob("XABCD")
+    fin row = layerFromBytes("row", source, 1, .(2, 1), 2, 0x4443) catch tileLayerNew("", .(0, 0))
+    assert layerIndexAt(row, .(0, 0)) == 0x4241 panic "little-endian cell"
+    assert layerIndexAt(row, .(1, 0)) == tileEmpty panic "empty sentinel"
+    for width: Int in 1..4 {
+        fin one = layerFromBytes("one", source, 1, .(1, 1), width, -1) catch tileLayerNew("", .(0, 0))
+        assert layerCount(one) == 1 panic "supported cell width"
+    }
+    var errors = 0
+    try { layerFromBytes("bad", source, 0, .(0, 1), 1, 0) } catch { errors++ }
+    try { layerFromBytes("bad", source, 0, .(1, 1), 0, 0) } catch { errors++ }
+    try { layerFromBytes("bad", source, 0, .(1, 1), 5, 0) } catch { errors++ }
+    try { layerFromBytes("short", source, 2, .(2, 1), 2, 0) } catch { errors++ }
+    assert errors == 4 panic "invalid dimensions, widths and truncated input must be rejected"
+    source.release()
 }

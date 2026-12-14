@@ -22,6 +22,7 @@
 module engine.tilemap.map
 
 import std.container.array
+import std.traits
 import engine.platform
 import engine.tilemap.types
 import engine.tilemap.coords
@@ -58,9 +59,9 @@ variant enum LayerPick {
 }
 
 /** An empty map on [geometry], drawing from [tiles]. */
-func tilemapNew(name: String, geometry: TilemapGeometry, tiles: TileSet): Tilemap {
+func tilemapNew(name: String, geometry: TilemapGeometry&, tiles: TileSet): Tilemap {
     var layers: Array<TileLayer> = []
-    return .(name, geometry, layers, 0, tiles, true, 1.0, tileColorWhite())
+    return .(name, copyGeometry(geometry), take layers, 0, take tiles, true, 1.0, tileColorWhite())
 }
 
 /** A square map of [width] x [height] tiles with one empty layer. */
@@ -83,7 +84,7 @@ impl Tilemap {
 
     /** The layer at [index], or an empty one-cell layer when the index is unknown. */
     func &.layerAt(index: Int): TileLayer {
-        return if index < 0 || index >= self.count then tileLayerNew("", .(0, 0)) else self.layers[index]
+        return if index < 0 || index >= self.count then tileLayerNew("", .(0, 0)) else self.layers[index].clone()
     }
 
     /** True when [index] names a layer of this map. */
@@ -102,12 +103,12 @@ func tilemapAddLayer(map: Tilemap!, layer: TileLayer): Int {
     if layer.size.x != map.geometry.size.x || layer.size.y != map.geometry.size.y then return -1
     if map.count >= map.layers.size {
         fin room = intMax(map.layers.size * 2, 4)
-        var grown: Array<TileLayer> = Array::fill<TileLayer>(room)
-        for i: Int in 0..<map.count then grown[i] = map.layers[i]
-        map.layers = grown
+        var grown: Array<TileLayer> = .() * room
+        for i: Int in 0..<map.count then grown[i] = take map.layers[i]
+        map.layers = take grown
     }
     layer.order = map.count
-    map.layers[map.count] = layer
+    map.layers[map.count] = take layer
     map.count++
     return map.count - 1
 }
@@ -115,21 +116,17 @@ func tilemapAddLayer(map: Tilemap!, layer: TileLayer): Int {
 /** Creates and appends an empty layer sized to the map. */
 func tilemapNewLayer(map: Tilemap!, name: String): Int = tilemapAddLayer(map, tileLayerNew(name, map.geometry.size))
 
-/** The layer called [name]. */
+/** Returns an owned snapshot for callers that retain a layer across edits. */
 func tilemapFindLayer(map: Tilemap&, name: String): LayerPick {
-    var i = 0
-    while i < map.count {
-        if map.layers[i].name == name then return LayerPick.Found(i, map.layers[i])
-        i++
-    }
-    return LayerPick.Absent
+    fin index = tilemapLayerIndex(map, name)
+    if index < 0 then return LayerPick.Absent
+    return LayerPick.Found(index, map.layers[index].clone())
 }
 
-/** The index of the layer called [name], or `-1`. */
+/** Look up the index without copying any cell data. */
 func tilemapLayerIndex(map: Tilemap&, name: String): Int {
-    when tilemapFindLayer(map, name) {
-        .Found(index, layer) -> { return index }
-        else -> { return -1 }
+    for i: Int in 0..<map.count {
+        if map.layers[i].name == name then return i
     }
     return -1
 }
@@ -137,7 +134,7 @@ func tilemapLayerIndex(map: Tilemap&, name: String): Int {
 /** Removes the layer at [index], keeping the order of the rest. */
 func tilemapRemoveLayer(map: Tilemap!, index: Int): Bool {
     if index < 0 || index >= map.count then return false
-    for i in index..<map.count - 1 then map.layers[i] = map.layers[i + 1]
+    for i in index..<map.count - 1 then map.layers[i] = take map.layers[i + 1]
     map.count--
     var order = 0
     while order < map.count {
@@ -156,13 +153,13 @@ func tilemapRemoveLayer(map: Tilemap!, index: Int): Bool {
  */
 func tilemapSortLayers(map: Tilemap!) {
     for i: Int in 1..<map.count {
-        fin moving = map.layers[i]
+        fin moving = take map.layers[i]
         var j = i - 1
         while j >= 0 && map.layers[j].order > moving.order {
-            map.layers[j + 1] = map.layers[j]
+            map.layers[j + 1] = take map.layers[j]
             j--
         }
-        map.layers[j + 1] = moving
+        map.layers[j + 1] = take moving
     }
 }
 
@@ -293,7 +290,7 @@ func tilemapTileCount(map: Tilemap&): Int {
 }
 
 /** Releases every GPU resource the map's tileset owns. */
-func tilemapRelease(app: App, map: Tilemap!) {
+func tilemapRelease(app: App&, map: Tilemap!) {
     tileSetRelease(app, map.tiles)
 }
 
@@ -362,4 +359,37 @@ test "resizing a map carries every layer using it" {
         refused = true
     }
     assert refused panic "an empty size must be refused"
+}
+
+test "layer growth, stable sorting and removal preserve owned cell planes" {
+    var tiles = tileSetFromAtlas("atlas", tileAtlasSimple(Long(1), 64, 64, 16, 16))
+    var map = tilemapSquare("stack", 2, 2, 16.0, 16.0, take tiles)
+    tilemapNewLayer(map, "first")
+    tilemapNewLayer(map, "second")
+    for i: Int in 3..<9 then tilemapNewLayer(map, "extra")
+    for i: Int in 0..<9 then layerPut(map.layers[i], .(0, 0), i)
+    map.layers[1].order = -1
+    map.layers[2].order = -1
+    tilemapSortLayers(map)
+    assert tilemapLayerIndex(map, "first") == 0 && tilemapLayerIndex(map, "second") == 1 panic "stable ties"
+    assert tilemapLayerIndex(map, "missing") == -1 panic "unknown name"
+    assert tilemapRemoveLayer(map, 1) && map.count == 8 panic "remove middle"
+    assert !tilemapRemoveLayer(map, 8) && !tilemapRemoveLayer(map, -1) panic "invalid removal"
+    assert tilemapIndexAt(map, 1, .(0, 0)) == 0 panic "next layer shifts down"
+    assert tilemapIndexAt(map, 7, .(0, 0)) == 8 panic "last cell survives"
+    var snapshot = map.layerAt(0)
+    layerPut(snapshot, .(0, 0), 15)
+    assert tilemapIndexAt(map, 0, .(0, 0)) == 1 panic "snapshot must own its planes"
+}
+
+test "a map keeps independent geometry when the source changes" {
+    var source = hexGeometry(.RowOdd, 5, 3, 32.5, 40.25)
+    geometrySetAnchor(source, TilemapAnchor.Custom(0.25, 0.75))
+    fin center = tileCenter(source, .(4, 1))
+    var tiles = tileSetFromAtlas("atlas", tileAtlasEmpty())
+    fin map = tilemapNew("hex", source, take tiles)
+    geometrySetSize(source, .(1, 1))
+    geometrySetAnchor(source, TilemapAnchor.Center)
+    assert tilemapWorldToTile(map, center).same(.(4, 1)) panic "copied layout and anchor"
+    assert map.size().x == 5 && map.size().y == 3 panic "independent dimensions"
 }

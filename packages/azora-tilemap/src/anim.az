@@ -116,9 +116,9 @@ impl TileAnimationSet {
     func !.add(animation: TileAnimation): Int {
         if self.count >= self.animations.size {
             fin room = intMax(self.animations.size * 2, 4)
-            var grown: Array<TileAnimation> = Array::fill<TileAnimation>(room)
+            var grown: Array<TileAnimation> = .() * room
             for i: Int in 0..<self.count then grown[i] = self.animations[i]
-            self.animations = grown
+            self.animations = take grown
         }
         fin id = self.count
         self.animations[id] = animation
@@ -155,7 +155,7 @@ impl TileAnimationSet {
     func &.at(id: Int): TileAnimation = if id < 0 || id >= self.count then .(0, 0, 0.0, .Once) else self.animations[id]
 
     /** The tile index to draw for [index] at [seconds]. */
-    func !.resolve(index: Int, seconds: Double): Int {
+    func &.resolve(index: Int, seconds: Double): Int {
         fin id = self.idOf(index)
         return if id < 0 then index else self.animations[id].frameAt(seconds)
     }
@@ -234,4 +234,20 @@ test "phase spreads identical tiles across the cycle" {
     }
     assert differs panic "neighbouring cells must not all show the same frame"
     assert set.resolveAt(0, 0.0, .(3, 3)) == set.resolveAt(0, 0.0, .(3, 3)) panic "a cell's phase must be stable across calls"
+}
+
+test "growing an animation set keeps bindings and ignores invalid tiles" {
+    var set = tileAnimationSetNew(18)
+    for i: Int in 0..<9 {
+        fin id = set.add(tileAnimation(i * 2, i * 2 + 1, 2.0, .Repeat))
+        assert id == i panic "stable id"
+    }
+    for i: Int in 0..<9 {
+        assert set.resolve(i * 2, 0.5) == i * 2 + 1 panic "frame after growth"
+        assert !set.animates(i * 2 + 1) panic "only the first tile is bound"
+        assert set.bindRange(i) == 2 && set.idOf(i * 2 + 1) == i panic "explicit range"
+    }
+    assert set.bindRange(-1) == 0 && set.bindRange(9) == 0 panic "unknown id"
+    assert set.idOf(-1) == -1 && set.idOf(18) == -1 panic "off the sheet"
+    assert tileAnimation(2, 3, 0.0, .Repeat).frameAt(100.0) == 2 panic "paused animation"
 }

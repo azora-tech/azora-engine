@@ -45,7 +45,7 @@ pack TileSet {
 /** A tileset over [texture], with every tile inert and unanimated. */
 func tileSetNew(name: String, texture: TilemapTexture): TileSet {
     fin count = intMax(textureTileCount(texture), 0)
-    return .(name, texture, intGridFill(count, 1, 0), tileAnimationSetNew(count))
+    return .(name, take texture, intGridFill(count, 1, 0), tileAnimationSetNew(count))
 }
 
 /** A tileset over a single sheet. */
@@ -135,7 +135,7 @@ impl TileSet {
     }
 
     /** The tile actually drawn for [index] at [seconds] in cell [pos]. */
-    func !.resolve(index: Int, seconds: Double, pos: TilePos): Int = self.animations.resolveAt(index, seconds, pos)
+    func &.resolve(index: Int, seconds: Double, pos: TilePos): Int = self.animations.resolveAt(index, seconds, pos)
 
     /** The sheet and local id backing [index]. */
     func &.find(index: Int): AtlasPick = textureFind(self.texture, index)
@@ -145,7 +145,7 @@ impl TileSet {
 }
 
 /** Releases every GPU texture the tileset owns. */
-func tileSetRelease(app: App, set: TileSet) {
+func tileSetRelease(app: App&, set: TileSet!) {
     textureRelease(app, set.texture)
 }
 

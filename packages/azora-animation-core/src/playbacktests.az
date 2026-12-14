@@ -1,0 +1,160 @@
+/*
+ * Copyright 2026 AzoraLabs
+ *
+ * Licensed under the Apache License, Version 2.0.
+ */
+
+module engine.animation.core.playbacktests
+
+import engine.animation.core
+
+test "empty and single-key tracks sample safely" {
+    var track = realTrackNew("height", -1)
+    assert !realTrackSpanAt(track, 0.0).valid panic "empty span"
+    assert realTrackDuration(track) == 0.0 && sampleReal(track, 3.0) == 0.0 panic "empty track"
+    realTrackKey(track, 2.0, 5.0, .Smooth)
+    assert sampleReal(track, -1.0) == 5.0 && sampleReal(track, 8.0) == 5.0 panic "constant pose"
+    assert realTrackAt(track, -1).value == realTrackAt(track, 9).value panic "clamped access"
+}
+
+test "generic keys grow and preserve insertion order at equal times" {
+    var track = trackNew<Int>("frames", 0)
+    assert trackIsEmpty(track) && !trackSpanAt(track, 1.0).valid panic "empty track"
+    for i: Int in 0..<8 {
+        trackKey(track, (7 - i) as Double, 7 - i, .Linear)
+    }
+    assert trackKey(track, 3.0, 33, .Step) == 4 panic "tie must follow existing key"
+    assert trackAt(track, 3).value == 3 && trackAt(track, 4).value == 33 panic "stable keys"
+    assert trackAt(track, -1).value == 0 && trackAt(track, 30).value == 7 panic "clamped ends"
+    assert trackDuration(track) == 7.0 panic "growth retained final value"
+    fin span = trackSpanAt(track, 3.5)
+    assert span.valid && span.fromIndex == 4 && span.toIndex == 5 && span.factor == 0.0 panic "step holds"
+}
+
+test "repeat chooses the first crossed event even across several wraps" {
+    var clip = animationClip("steps", 1.0, .Repeat)
+    clipEvent(clip, 0.875, "late", 8)
+    clipEvent(clip, 0.125, "early", 1)
+    clipEvent(clip, 0.125, "same", 2)
+    clipEvent(clip, 0.25, "quarter", 3)
+    clipEvent(clip, 0.5, "middle", 4)
+    assert clip.events[0].payload == 1 && clip.events[1].payload == 2 panic "stable event order"
+    var p = playingPlayer(take clip)
+    p.advance(0.125)
+    assert eventName(playerEvent(p)) == "early" panic "include the destination"
+    p.advance(0.0625)
+    assert !eventFired(playerEvent(p)) panic "exclude the start"
+    p.seek(0.75)
+    assert !eventFired(playerEvent(p)) panic "scrubbing is silent"
+    p.advance(2.5)
+    assert eventName(playerEvent(p)) == "late" panic "the tail of this cycle comes first"
+}
+
+test "ping-pong reports reverse crossings and never repeats a turn" {
+    var clip = animationClip("bounce", 1.0, .PingPong)
+    clipEvent(clip, 0.25, "low", 1)
+    clipEvent(clip, 0.75, "high", 2)
+    clipEvent(clip, 1.0, "turn", 3)
+    var p = playingPlayer(take clip)
+    p.seek(0.875)
+    p.advance(0.125)
+    assert eventName(playerEvent(p)) == "turn" panic "turn reached"
+    p.advance(0.125)
+    assert !eventFired(playerEvent(p)) panic "turn counted once"
+    p.advance(0.75)
+    assert p.direction() == PlaybackDirection.Backward panic "return leg"
+    assert eventName(playerEvent(p)) == "high" panic "descending order"
+}
+
+test "pausing and finishing close the last event window" {
+    var clip = animationClip("intro", 1.0, .Once)
+    clipEvent(clip, 0.5, "middle", 1)
+    clipEvent(clip, 1.0, "end", 2)
+    var p = playingPlayer(take clip)
+    p.advance(0.5)
+    assert eventFired(playerEvent(p)) panic "midpoint"
+    p.pause()
+    p.advance(1.0)
+    assert !eventFired(playerEvent(p)) panic "paused"
+    p.resume()
+    p.advance(1.0)
+    assert eventName(playerEvent(p)) == "end" panic "final marker"
+    p.advance(1.0)
+    assert !eventFired(playerEvent(p)) panic "already finished"
+}
+
+test "clamped and empty clips do not invent repeated events" {
+    var clip = animationClip("hold", 1.0, .ClampForever)
+    clipEvent(clip, 0.5, "hit", 1)
+    var p = playingPlayer(take clip)
+    p.advance(2.0)
+    assert eventFired(playerEvent(p)) panic "initial crossing"
+    p.advance(3.0)
+    assert !eventFired(playerEvent(p)) && p.progress() == 1.0 panic "held pose"
+    var empty = playingPlayer(animationClip("empty", -1.0, .Once))
+    assert empty.advance(0.0) == PlaybackState.Finished panic "zero duration"
+    assert empty.progress() == 1.0 && empty.localTime() == 0.0 panic "no division by zero"
+}
+
+test "an empty timeline grows and retains nested event storage" {
+    var line = timelineNew("take", -1)
+    line.play()
+    line.advance(0.25)
+    line.stop()
+    assert line.duration() == 0.0 panic "empty duration"
+    for i: Int in 0..<9 {
+        var clip = animationClip("clip", (i + 1) as Double, .Once)
+        clipEvent(clip, 0.25, "start", i)
+        assert line.add(playingPlayer(take clip)) == i panic "append index"
+    }
+    line.play()
+    line.advance(0.25)
+    assert line.duration() == 9.0 && line.at(99).clip.events[0].payload == 8 panic "last player"
+    assert eventName(playerEvent(line.at(-1))) == "start" panic "first player"
+    line.pause()
+    line.advance(5.0)
+    assert line.at(0).elapsed == 0.25 panic "paused timeline"
+    line.resume()
+    line.advance(0.25)
+    assert line.at(0).elapsed == 0.5 panic "resumed timeline"
+    line.stop()
+    assert line.at(0).elapsed == 0.0 && line.at(8).state == PlaybackState.Stopped panic "full reset"
+}
+
+test "blend normalization confines changes to the requested prefix" {
+    var weights: Array<Double> = [-1.0, 3.0, 2.0]
+    normalizeWeights(weights, -1)
+    assert weights[0] == -1.0 panic "negative count"
+    normalizeWeights(weights, 2)
+    assert weights[0] == 0.0 && weights[1] == 1.0 && weights[2] == 2.0 panic "prefix"
+    normalizeWeights(weights, 10)
+    assert animAbs(weights[1] - 1.0 / 3.0) < 0.00001 panic "count larger than storage"
+    assert blendWeight(-2.0).value == 0.0 && blendWeight(2.0).value == 1.0 panic "clamped weight"
+}
+
+test "zero-time markers fire on a repeat boundary and ignore stalled clocks" {
+    var clip = animationClip("cycle", 1.0, .Repeat)
+    clipEvent(clip, 0.0, "start", 1)
+    var p = playingPlayer(take clip)
+    p.advance(0.5)
+    assert !eventFired(playerEvent(p)) panic "exclude the initial position"
+    p.advance(0.5)
+    assert eventName(playerEvent(p)) == "start" panic "include the wrap"
+    p.speed = 0.0
+    p.advance(2.0)
+    assert !eventFired(playerEvent(p)) panic "stalled clock"
+    p.seek(-1.0)
+    assert p.elapsed == 0.0 && !eventFired(playerEvent(p)) panic "clamped seek"
+    p.stop()
+    assert playerContribution(p) == 0.0 panic "stopped contribution"
+}
+
+test "all easing modes clamp inputs and preserve endpoints" {
+    fin modes: Array<Interpolation> = [.Step, .Linear, .EaseIn, .EaseOut, .EaseInOut, .Smooth]
+    for i: Int in 0..<modes.size {
+        assert easeFactor(-1.0, modes[i]) == 0.0 panic "lower bound"
+        assert easeFactor(1.5, modes[i]) == 1.0 panic "upper bound"
+        assert interpolateReal(5.0, 9.0, 1.0, modes[i]) == 9.0 panic "final value"
+    }
+    assert animWrap(-0.25, 1.0) == 0.75 && animWrap(1.0, 0.0) == 0.0 panic "signed and empty cycles"
+}

@@ -5,7 +5,7 @@ backend compiles the game and engine to native code. macOS defaults to Metal.
 Windows, Linux and Android use Vulkan. Browser projects use Engine WASM and
 Azora-provided WebGL shaders.
 
-The engine is a **Bevy-style workspace of packages** (crates). Every subsystem is
+The engine is a **workspace of Azora packages**. Every subsystem is
 its own package under `packages/`, each with a `package.azon` manifest declaring
 its dependencies and the native frameworks it links. The `azora-engine` facade
 re-exports them all, so a game just writes `import engine`.
@@ -154,7 +154,7 @@ cooking SPIR-V. It packs stage-specific descriptor bindings and sampler
 settings with each entry point in a `.vk` file. Keep the corresponding
 `.spv.stamp` and `.spv.stamp.bindings` files alongside those entries.
 
-## Application shape (Bevy-style)
+## Application structure
 
 `import engine` pulls in the whole engine. A game builds an `Engine`, adds the
 standard `defaultPlugins()` (window + input + render + UI) plus its own `Plugin`,
@@ -199,7 +199,7 @@ func main() {
 
 ## Packages & `.azon`
 
-Each package is a crate with a manifest. `azpm` reads a project's
+Each package has a manifest. `azpm` reads a project's
 `import engine[.x]` statements, resolves the transitive package closure from the
 manifests, stages exactly those sources, and unions the native frameworks/libs to
 link — replacing any hard-coded dependency graph.
@@ -275,7 +275,28 @@ Install the bundle from **Project Browser → Libraries** (or copy it to
 starting points (Tetris, Temple Run, Shape Examples, Empty). Created projects
 build & run through the Studio's Run/Play button (`run.sh` → `tools/build.sh`).
 
+## TileMap and Animation Core tests
+
+Run `bash tests/qualify-tilemap-animation.sh` from this directory with the
+sibling Azora release compiler and standard library. The runner builds the
+native runtime, executes a headless ECS and sprite playback project, checks
+the sources and runs the [TileMap](packages/azora-tilemap/README.md),
+[Animation Core](packages/azora-animation-core/README.md) and Physics 2D
+unit tests. See the [test record](ROADMAPs/0.1/AUDIT.md#test-record) for coverage.
+
 ## Roadmap
 
-- Scene format (`.azn` Azora Nodes) editable inside Azora Studio
-- Text texture caching, textures/materials, custom meshes, audio
+The [Engine + Studio 0.1 roadmap](ROADMAPs/VERSION_0_1_ROADMAP.md) targets
+May 2027. It links the implementation checklists for 3 Beta and 18 Experimental
+systems, the [platform matrix](ROADMAPs/0.1/platforms/README.md) and the
+[engineering requirements](ROADMAPs/0.1/engineering/README.md).
+
+The [implementation audit](ROADMAPs/0.1/AUDIT.md) separates Engine and native
+Studio progress for all 21 systems. Each feature checklist marks working
+capabilities, partial implementations and remaining work.
+
+Engine owns reusable runtime behavior, asset formats and headless tools.
+Studio owns editor workflows and calls the same Engine APIs as games and
+build tools. Keep Studio logic out of Engine and reusable Engine logic out
+of Studio. Use focused source files, document the code and test each behavior,
+including invalid inputs, boundary conditions and recovery.

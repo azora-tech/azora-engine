@@ -232,10 +232,10 @@ impl Aabb2D {
 }
 
 /** A box collider with the given half extents. */
-func boxCollider(halfExtents: Vec2): Collider2D = .(.Box, halfExtents, 0.0, vec2Zero(), allLayers(), false)
+func boxCollider(halfExtents: Vec2): Collider2D = .(.Box, halfExtents, 0.0, Vec2(0.0, 0.0), allLayers(), false)
 
 /** A circle collider of [radius]. */
-func circleCollider(radius: Double): Collider2D = .(.Circle, Vec2(radius, radius), radius, vec2Zero(), allLayers(), false)
+func circleCollider(radius: Double): Collider2D = .(.Circle, Vec2(radius, radius), radius, Vec2(0.0, 0.0), allLayers(), false)
 
 /** A vertical capsule [halfHeight] tall through the centre, with caps of [radius]. */
 func capsuleCollider(radius: Double, halfHeight: Double): Collider2D {
@@ -243,7 +243,7 @@ func capsuleCollider(radius: Double, halfHeight: Double): Collider2D {
         ColliderShape2D.Capsule
         Vec2(radius, halfHeight)
         radius
-        vec2Zero()
+        Vec2(0.0, 0.0)
         allLayers()
         false
     )
@@ -300,12 +300,12 @@ func transform2d(position: Vec2): Transform2D = .(position, 0.0, Vec2(1.0, 1.0))
 
 func velocity2d(linear: Vec2): Velocity2D = .(linear, 0.0)
 
-func forces2d(): Forces2D = .(vec2Zero(), 0.0)
+func forces2d(): Forces2D = .(Vec2(0.0, 0.0), 0.0)
 
 /** A rigid body of [kind] and [mass], with inertia derived from [collider]. */
 func rigidBody2d(kind: RigidBodyKind, collider: Collider2D, mass: Double = 1.0, fixedRotation: Bool = false): RigidBody2D {
     fin inverseMass = inverseMassFor(kind, mass)
-    var inverseInertia = 0.0
+    var inverseInertia: Double = 0.0
     if inverseMass > 0.0 && !fixedRotation then inverseInertia = 1.0 / inertiaOf(collider, mass)
     return .(kind, inverseMass, inverseInertia, fixedRotation)
 }
@@ -459,7 +459,7 @@ func overlapTouching(overlap: Overlap2D&): Bool {
 func overlapContact(overlap: Overlap2D): Contact2D {
     return when overlap {
         .Touching(contact) -> contact
-        else -> Contact2D(vec2Zero(), vec2Zero(), 0.0, false)
+        else -> Contact2D(Vec2(0.0, 0.0), Vec2(0.0, 0.0), 0.0, false)
     }
 }
 
@@ -479,8 +479,8 @@ func sweepBox(moving: Aabb2D, motion: Vec2, target: Aabb2D): Sweep2D {
     // out along the contact normal.
     if moving.overlaps(target) then return Sweep2D.Clear
 
-    var entryX = 0.0
-    var exitX = 1.0
+    var entryX: Double = 0.0
+    var exitX: Double = 1.0
     if motion.x == 0.0 {
         if moving.maxX <= target.minX || moving.minX >= target.maxX then return Sweep2D.Clear
     } else {
@@ -490,8 +490,8 @@ func sweepBox(moving: Aabb2D, motion: Vec2, target: Aabb2D): Sweep2D {
         exitX = realMaxOf(near, far)
     }
 
-    var entryY = 0.0
-    var exitY = 1.0
+    var entryY: Double = 0.0
+    var exitY: Double = 1.0
     if motion.y == 0.0 {
         if moving.maxY <= target.minY || moving.minY >= target.maxY then return Sweep2D.Clear
     } else {
@@ -518,11 +518,11 @@ func sweepBox(moving: Aabb2D, motion: Vec2, target: Aabb2D): Sweep2D {
         Vec2(0.0, -realSign(motion.y))
     }
     fin contactPoint = moving.center() + motion.scale(entry)
-    return Sweep2D.Blocked(entry, normal, contactPoint)
+    return Sweep2D.Blocked(entry, take normal, take contactPoint)
 }
 
 /** True when [sweep] was interrupted. */
-func sweepBlocked(sweep: Sweep2D): Bool {
+func sweepBlocked(sweep: Sweep2D&): Bool {
     return when sweep {
         .Blocked(t, normal, point) -> true
         else -> false
@@ -530,7 +530,7 @@ func sweepBlocked(sweep: Sweep2D): Bool {
 }
 
 /** The safe fraction of the motion [sweep] permits. */
-func sweepFraction(sweep: Sweep2D): Double {
+func sweepFraction(sweep: Sweep2D&): Double {
     return when sweep {
         .Blocked(t, normal, point) -> t
         else -> 1.0
@@ -538,10 +538,10 @@ func sweepFraction(sweep: Sweep2D): Double {
 }
 
 /** The surface normal [sweep] struck, or zero. */
-func sweepNormal(sweep: Sweep2D): Vec2 {
+func sweepNormal(sweep: Sweep2D&): Vec2 {
     return when sweep {
         .Blocked(t, normal, point) -> normal
-        else -> vec2Zero()
+        else -> Vec2(0.0, 0.0)
     }
 }
 

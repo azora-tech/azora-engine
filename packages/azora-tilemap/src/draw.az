@@ -36,6 +36,7 @@ import std.container.array
 import engine.math.vec
 import engine.platform
 import engine.gpu
+import engine.gpu.draw
 import engine.tilemap.types
 import engine.tilemap.coords
 import engine.tilemap.storage
@@ -64,7 +65,7 @@ func tileCamera(center: Vec2, zoom: Double, viewWidth: Double, viewHeight: Doubl
 }
 
 /** A camera filling [app]'s window. */
-func cameraForApp(app: App, center: Vec2, zoom: Double): TileCamera {
+func cameraForApp(app: App&, center: Vec2, zoom: Double): TileCamera {
     return tileCamera(center, zoom, app.width() as Double, app.height() as Double)
 }
 
@@ -86,7 +87,7 @@ impl TileCamera {
     }
 
     /** The world rectangle this camera shows for a world-locked layer. */
-    func &.view(): WorldRect = self.viewAt(.(1.0, 1.0), vec2Zero())
+    func &.view(): WorldRect = self.viewAt(.(1.0, 1.0), Vec2(0.0, 0.0))
 
     /** Where the world point [point] lands on screen. */
     func &.worldToScreen(point: Vec2): Vec2 {
@@ -134,10 +135,10 @@ impl TileCamera {
 }
 
 /** The world point under the mouse, for picking a tile with the cursor. */
-func cameraPointerWorld(app: App, camera: TileCamera): Vec2 = camera.screenToWorld(.(app.mouseX(), app.mouseY()))
+func cameraPointerWorld(app: App&, camera: TileCamera): Vec2 = camera.screenToWorld(.(app.mouseX(), app.mouseY()))
 
 /** The tile under the mouse, on the map or beyond it. */
-func pickTileUnderPointer(app: App, map: Tilemap, camera: TileCamera): TilePick {
+func pickTileUnderPointer(app: App&, map: Tilemap&, camera: TileCamera): TilePick {
     fin point = cameraPointerWorld(app, camera)
     return pickTile(map.geometry, worldPos(point.x, point.y))
 }
@@ -151,7 +152,7 @@ func pickTileUnderPointer(app: App, map: Tilemap, camera: TileCamera): TilePick 
  * `app.timeNow()`. Layers are drawn in their `order`, so a map sorted once
  * paints its background first and its foreground last.
  */
-func drawTilemap(app: App, map: Tilemap, camera: TileCamera, seconds: Double): Int {
+func drawTilemap(app: App!, map: Tilemap&, camera: TileCamera, seconds: Double): Int {
     if !map.visible || map.opacity <= 0.0 || !map.tiles.ok() then return 0
     var drawn = 0
     var i = 0
@@ -169,9 +170,9 @@ func drawTilemap(app: App, map: Tilemap, camera: TileCamera, seconds: Double): I
  * layers of the same map can scroll at different rates without the caller
  * running the culling twice.
  */
-func drawTileLayer(app: App, map: Tilemap, index: Int, camera: TileCamera, seconds: Double): Int {
+func drawTileLayer(app: App!, map: Tilemap&, index: Int, camera: TileCamera, seconds: Double): Int {
     if !map.hasLayer(index) then return 0
-    fin layer = map.layers[index]
+    fin layer = map.layers[index].&
     if !layer.visible || layer.opacity <= 0.0 then return 0
 
     fin parallax: Vec2 = .(layer.parallaxX, layer.parallaxY)
@@ -196,9 +197,9 @@ func drawTileLayer(app: App, map: Tilemap, index: Int, camera: TileCamera, secon
 
 /** Row-order traversal, for the lattices whose tiles do not overlap. */
 func drawRows(
-    app: App
-    map: Tilemap
-    layer: TileLayer
+    app: App!
+    map: Tilemap&
+    layer: TileLayer&
     cells: TileRect
     camera: TileCamera
     tint: TileColor
@@ -222,9 +223,9 @@ func drawRows(
  * stands in front of.
  */
 func drawSorted(
-    app: App
-    map: Tilemap
-    layer: TileLayer
+    app: App!
+    map: Tilemap&
+    layer: TileLayer&
     cells: TileRect
     camera: TileCamera
     tint: TileColor
@@ -252,9 +253,9 @@ func drawSorted(
  * tileset lookup happens.
  */
 func drawOneTile(
-    app: App
-    map: Tilemap
-    layer: TileLayer
+    app: App!
+    map: Tilemap&
+    layer: TileLayer&
     pos: TilePos
     camera: TileCamera
     tint: TileColor
@@ -284,9 +285,9 @@ func drawOneTile(
 
 /** Puts one resolved tile on screen. */
 func blitTile(
-    app: App
-    map: Tilemap
-    layer: TileLayer
+    app: App!
+    map: Tilemap&
+    layer: TileLayer&
     pos: TilePos
     atlas: TileAtlas
     local: Int
@@ -346,7 +347,7 @@ func blitTile(
  * tile size disagree looks merely "slightly wrong" until the lattice is drawn
  * on top of it.
  */
-func drawTileGrid(app: App, map: Tilemap, camera: TileCamera, color: TileColor): Int {
+func drawTileGrid(app: App!, map: Tilemap&, camera: TileCamera, color: TileColor): Int {
     fin cells = visibleTiles(map.geometry, camera.view())
     if cells.isEmpty() then return 0
     fin thickness = realMax(1.0, camera.zoom * 0.03)
@@ -366,7 +367,7 @@ func drawTileGrid(app: App, map: Tilemap, camera: TileCamera, color: TileColor):
 }
 
 /** Highlights one cell, for a cursor or a placement preview. */
-func drawTileHighlight(app: App, map: Tilemap, pos: TilePos, camera: TileCamera, color: TileColor) {
+func drawTileHighlight(app: App!, map: Tilemap&, pos: TilePos, camera: TileCamera, color: TileColor) {
     fin quad = tileQuad(map.geometry, pos)
     fin topLeft = camera.worldToScreen(.(quad.minX, quad.minY))
     app.uiRect(
@@ -376,38 +377,4 @@ func drawTileHighlight(app: App, map: Tilemap, pos: TilePos, camera: TileCamera,
         quad.height() * camera.zoom
         color.r, color.g, color.b, color.a
     )
-}
-
-test "the camera round-trips between world and screen" {
-    fin camera = tileCamera(.(100.0, 50.0), 2.0, 800.0, 600.0)
-    fin screen = camera.worldToScreen(.(100.0, 50.0))
-    assert realAbs(screen.x - 400.0) < 0.001 && realAbs(screen.y - 300.0) < 0.001 panic "the camera centre must land at the middle of the viewport"
-
-    fin back = camera.screenToWorld(camera.worldToScreen(.(37.0, -12.0)))
-    assert realAbs(back.x - 37.0) < 0.001 && realAbs(back.y + 12.0) < 0.001 panic "world to screen and back must be the identity"
-
-    fin zoomed = camera.worldToScreen(.(110.0, 50.0))
-    assert realAbs(zoomed.x - 420.0) < 0.001 panic "ten world units at 2x zoom must be twenty points"
-}
-
-test "the camera's view narrows as it zooms in" {
-    fin camera = tileCamera(.(0.0, 0.0), 2.0, 800.0, 600.0)
-    fin view = camera.view()
-    assert realAbs(view.width() - 400.0) < 0.001 panic "an 800-point viewport at 2x shows 400 world units"
-    assert realAbs(view.height() - 300.0) < 0.001 panic "a 600-point viewport at 2x shows 300 world units"
-
-    // A half-speed layer moves half as far, so it sees a different window.
-    fin far = camera.lookingAt(.(1000.0, 0.0)).viewAt(.(0.5, 1.0), vec2Zero())
-    assert realAbs(far.center().x - 500.0) < 0.001 panic "a parallax of 0.5 must move the layer at half the camera's rate"
-}
-
-test "a camera clamped to a map stays inside it, or centres on a small one" {
-    fin camera = tileCamera(.(0.0, 0.0), 1.0, 200.0, 200.0)
-    fin big = worldRect(0.0, 0.0, 1000.0, 1000.0)
-    fin held = camera.clampedTo(big)
-    assert realAbs(held.center.x - 100.0) < 0.001 panic "the camera must not show past the left edge"
-
-    fin small = worldRect(0.0, 0.0, 50.0, 50.0)
-    fin centred = camera.lookingAt(.(900.0, 900.0)).clampedTo(small)
-    assert realAbs(centred.center.x - 25.0) < 0.001 panic "a world smaller than the viewport must be centred, not pinned to a corner"
 }

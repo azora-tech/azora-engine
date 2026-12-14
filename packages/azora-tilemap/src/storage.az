@@ -36,6 +36,7 @@
 module engine.tilemap.storage
 
 import std.container.array
+import std.traits
 import engine.ecs
 import engine.tilemap.types
 
@@ -59,7 +60,7 @@ inline fin tileChunkShift = 4
  * free to traverse. The counts are maintained by the writers, so they never go
  * stale behind the caller's back.
  */
-pack TileChunks {
+pack TileChunks derives Clone {
     var shift: Int
     var width: Int
     var height: Int
@@ -73,7 +74,7 @@ pack TileChunks {
  * through [layerFlagsAt] and [layerTintAt], which report the defaults for an
  * unallocated plane.
  */
-pack TileLayer {
+pack TileLayer derives Clone {
     var name: String
     var size: TilemapSize
     /** Tile index per cell, [tileEmpty] where the cell is empty. */
@@ -179,13 +180,12 @@ impl TileChunks {
 
 /** An empty layer of [size], with every cell clear and every plane sparse. */
 func tileLayerNew(name: String, size: TilemapSize): TileLayer {
-    var empty: Array<Int> = []
     return TileLayer(
         name
         size
         intGridFill(size.x, size.y, tileEmpty)
-        empty
-        empty
+        []
+        []
         true
         1.0
         tileColorWhite()
@@ -573,9 +573,9 @@ func layerResize(layer: TileLayer!, size: TilemapSize): Unit ?! TilemapFault {
     }
 
     layer.size = size
-    layer.indices = indices
-    layer.flags = flags
-    layer.tints = tints
+    layer.indices = take indices
+    layer.flags = take flags
+    layer.tints = take tints
     layer.chunks = tileChunksNew(size, layer.chunks.shift)
     layerRebuildChunks(layer)
     layer.touch()

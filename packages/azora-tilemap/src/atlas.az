@@ -151,8 +151,8 @@ func tileAtlasSimple(texture: Long, texWidth: Int, texHeight: Int, tileWidth: In
  * palette, in which case keep it and re-upload with [tileAtlasRefresh].
  */
 func tileAtlasFromImage(
-    app: App
-    picture: Image
+    app: App&
+    picture: Image&
     tileWidth: Int
     tileHeight: Int
     spacingX: Int
@@ -184,7 +184,7 @@ func tileAtlasFromImage(
  * The format is sniffed from the file's own magic bytes by the image decoder,
  * so callers never name one.
  */
-func tileAtlasLoad(app: App, path: String, tileWidth: Int, tileHeight: Int): TileAtlas ?! TilemapFault {
+func tileAtlasLoad(app: App&, path: String, tileWidth: Int, tileHeight: Int): TileAtlas ?! TilemapFault {
     var blob = readFile(path)
     if !blob.ok() then return .IoFailed
     var picture = decode(blob)
@@ -212,15 +212,15 @@ func tileAtlasLoad(app: App, path: String, tileWidth: Int, tileHeight: Int): Til
  * Palette-cycled artwork rewrites the same image every frame; reusing the
  * texture keeps that to one upload instead of an allocate-and-free per frame.
  */
-func tileAtlasRefresh(app: App, atlas: TileAtlas, picture: Image) {
+func tileAtlasRefresh(app: App&, atlas: TileAtlas, picture: Image&) {
     if atlas.texture == 0 || !picture.ok() then return
-    app.updateTexture(atlas.texture, picture.width, picture.height, picture.pixels)
+    App::updateTexture(atlas.texture, picture.width, picture.height, picture.pixels)
 }
 
 /** Releases the sheet's GPU texture. */
-func tileAtlasRelease(app: App, atlas: TileAtlas) {
+func tileAtlasRelease(app: App&, atlas: TileAtlas!) {
     if atlas.texture != 0 {
-        app.releaseTexture(atlas.texture)
+        App::releaseTexture(atlas.texture)
         atlas.texture = 0
     }
 }
@@ -264,8 +264,8 @@ impl TileAtlas {
 
 /** An empty set with room for [capacity] sheets. */
 func tileAtlasSetNew(capacity: Int): TileAtlasSet {
-    var sheets: Array<TileAtlas> = Array::fill<TileAtlas>(intMax(capacity, 0))
-    return .(sheets, 0)
+    var sheets: Array<TileAtlas> = .() * intMax(capacity, 0)
+    return .(take sheets, 0)
 }
 
 impl TileAtlasSet {
@@ -279,9 +279,9 @@ impl TileAtlasSet {
     func !.add(atlas: TileAtlas): Int {
         if self.count >= self.atlases.size {
             fin room = intMax(self.atlases.size * 2, 4)
-            var grown: Array<TileAtlas> = Array::fill<TileAtlas>(room)
+            var grown: Array<TileAtlas> = .() * room
             for i: Int in 0..<self.count then grown[i] = self.atlases[i]
-            self.atlases = grown
+            self.atlases = take grown
         }
         var next = 0
         if self.count > 0 then next = self.atlases[self.count - 1].endIndex()
@@ -295,7 +295,10 @@ impl TileAtlasSet {
     func &.find(index: Int): AtlasPick {
         for i: Int in 0..<self.count {
             fin atlas = self.atlases[i]
-            if atlas.owns(index) then return AtlasPick.Found(atlas, index - atlas.firstIndex)
+            if atlas.owns(index) {
+                fin local = index - atlas.firstIndex
+                return AtlasPick.Found(take atlas, local)
+            }
         }
         return AtlasPick.Missing
     }
@@ -342,7 +345,7 @@ func atlasSetOk(sheets: TileAtlasSet&): Bool {
 }
 
 /** Releases the GPU texture of every sheet of [sheets]. */
-func atlasSetRelease(app: App, sheets: TileAtlasSet!) {
+func atlasSetRelease(app: App&, sheets: TileAtlasSet!) {
     var i = 0
     while i < sheets.count {
         tileAtlasRelease(app, sheets.atlases[i])
@@ -354,7 +357,7 @@ func atlasSetRelease(app: App, sheets: TileAtlasSet!) {
 func tilemapTextureSingle(atlas: TileAtlas): TilemapTexture = TilemapTexture.Single(atlas)
 
 /** A texture holding several sheets in one index space. */
-func tilemapTextureVector(sheets: TileAtlasSet): TilemapTexture = TilemapTexture.Vector(sheets)
+func tilemapTextureVector(sheets: TileAtlasSet): TilemapTexture = TilemapTexture.Vector(take sheets)
 
 /** The sheet owning the global tile [index], whichever form [texture] takes. */
 func textureFind(texture: TilemapTexture&, index: Int): AtlasPick {
@@ -386,7 +389,7 @@ func textureOk(texture: TilemapTexture&): Bool {
 }
 
 /** Releases every GPU texture [texture] owns. */
-func textureRelease(app: App, texture: TilemapTexture!) {
+func textureRelease(app: App&, texture: TilemapTexture!) {
     when texture {
         .Single(atlas) -> { tileAtlasRelease(app, atlas) }
         .Vector(sheets) -> { atlasSetRelease(app, sheets) }
@@ -400,7 +403,7 @@ func textureRelease(app: App, texture: TilemapTexture!) {
  * down, which is what a game wants during development; a tool that needs to
  * report the fault calls [tileAtlasLoad] and handles it.
  */
-func tileAtlasLoadOrEmpty(app: App, path: String, tileWidth: Int, tileHeight: Int): TileAtlas {
+func tileAtlasLoadOrEmpty(app: App&, path: String, tileWidth: Int, tileHeight: Int): TileAtlas {
     return tileAtlasLoad(app, path, tileWidth, tileHeight) catch tileAtlasEmpty()
 }
 
@@ -443,10 +446,43 @@ test "a set chains sheets into one continuous index space" {
 }
 
 /** True when [pick] resolved to a sheet. */
-func atlasPickFound(pick: AtlasPick): Bool {
+func atlasPickFound(pick: AtlasPick&): Bool {
     when pick {
         .Found(atlas, local) -> { return true }
         else -> { return false }
     }
     return false
+}
+
+test "growing a sheet set keeps all global ranges and their texture handles" {
+    var sheets = tileAtlasSetNew(-1)
+    assert !atlasPickFound(sheets.find(0)) panic "empty atlas"
+    for i: Int in 0..<9 {
+        fin first = sheets.add(tileAtlasSimple((i + 1) as Long, 32, 16, 16, 16))
+        assert first == i * 2 panic "contiguous ranges"
+    }
+    fin texture = tilemapTextureVector(take sheets)
+    assert textureTileCount(texture) == 18 panic "all sheets transferred"
+    for i: Int in 0..<18 {
+        when textureFind(texture, i) {
+            .Found(atlas, local) -> {
+                assert atlas.texture == ((i / 2 + 1) as Long) && local == i % 2 panic "wrong sheet or local index"
+            }
+            else -> { assert false panic "missing sheet" }
+        }
+    }
+    assert !atlasPickFound(textureFind(texture, -1)) && !atlasPickFound(textureFind(texture, 18)) panic "outside range"
+}
+
+test "single-sheet lookups retain the handle across repeated reads" {
+    fin texture = tilemapTextureSingle(tileAtlasSimple(Long(41), 64, 32, 16, 16))
+    for i: Int in 0..<8 {
+        when textureFind(texture, i) {
+            .Found(atlas, local) -> {
+                assert atlas.texture == 41 && local == i panic "stable single sheet"
+            }
+            else -> { assert false panic "missing single sheet" }
+        }
+        assert textureOk(texture) && textureTileCount(texture) == 8 panic "lookup must preserve the sheet"
+    }
 }

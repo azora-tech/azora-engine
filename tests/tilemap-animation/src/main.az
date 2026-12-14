@@ -1,0 +1,103 @@
+/*
+ * Copyright 2026 AzoraLabs
+ *
+ * Licensed under the Apache License, Version 2.0.
+ */
+
+// Exercise ECS with the same global initialisation as a game executable.
+module tilemapAnimation
+
+import std.io
+import engine.tilemap.ecs
+import engine.animation.core
+import engine.animation.d2
+import engine.core
+import engine.ecs
+import engine.tilemap.types
+import engine.tilemap.storage
+import engine.tilemap.map
+import engine.tilemap.coords
+import engine.tilemap.tileset
+import engine.tilemap.atlas
+
+/** a tile entity writes its own cell and can be found again. */
+func checkSpawn() {
+    var world: World = .()
+    var tiles = tileSetFromAtlas("terrain", tileAtlasSimple(Long(1), 64, 64, 16, 16))
+    var map = tilemapNew("level", squareGeometry(8, 8, 16.0, 16.0), take tiles)
+    tilemapNewLayer(map, "walls")
+    var entities = tileEntitiesNew(map.geometry.size)
+
+    fin entity = spawnTileOrNone(world, entities, map, 0, .(2, 3), 5, ::invalid)
+    assert entity.isValid panic "spawning inside the map must succeed"
+    assert tileEntityAt(entities, .(2, 3)).id == entity.id panic "the cell must resolve to its entity"
+    assert layerIndexAt(map.layers[0], .(2, 3)) == 5 panic "spawning must write the tile immediately, not on the next sync"
+
+    assert !spawnTileOrNone(world, entities, map, 0, .(99, 0), 5, ::invalid).isValid panic "spawning outside the map must be refused"
+}
+
+/** syncing carries appearance from components into the layer. */
+func checkSync() {
+    var world: World = .()
+    var tiles = tileSetFromAtlas("terrain", tileAtlasSimple(Long(1), 64, 64, 16, 16))
+    var map = tilemapNew("level", squareGeometry(8, 8, 16.0, 16.0), take tiles)
+    tilemapNewLayer(map, "walls")
+    var entities = tileEntitiesNew(map.geometry.size)
+
+    fin entity = spawnTileOrNone(world, entities, map, 0, .(1, 1), 3, ::invalid)
+    setTileIndex(entities, entity, 9)
+    setTileMirror(entities, entity, tileFlip(true, false, false))
+    setTileTint(entities, entity, tileColor(1.0, 0.0, 0.0, 1.0))
+
+    assert syncTilesToLayers(world, entities, map) == 1 panic "the one live tile entity must be written"
+    assert layerIndexAt(map.layers[0], .(1, 1)) == 9 panic "the new index must reach the layer"
+    assert layerFlipAt(map.layers[0], .(1, 1)).x panic "the mirror must reach the layer"
+    assert layerTintAt(map.layers[0], .(1, 1)) != tileTintNone panic "the tint must reach the layer"
+
+    setTileVisible(entities, entity, false)
+    syncTilesToLayers(world, entities, map)
+    assert !layerIsDrawable(map.layers[0], .(1, 1)) panic "hiding must stop the cell being drawn"
+    assert layerHasTile(map.layers[0], .(1, 1)) panic "hiding must not clear the cell"
+}
+
+/** despawning clears the cell and sweeping unbinds dead handles. */
+func checkDespawn() {
+    var world: World = .()
+    var tiles = tileSetFromAtlas("terrain", tileAtlasSimple(Long(1), 64, 64, 16, 16))
+    var map = tilemapNew("level", squareGeometry(8, 8, 16.0, 16.0), take tiles)
+    tilemapNewLayer(map, "walls")
+    var entities = tileEntitiesNew(map.geometry.size)
+
+    spawnTileOrNone(world, entities, map, 0, .(4, 4), 7, ::invalid)
+    assert despawnTile(world, entities, map, .(4, 4)) panic "despawning a bound cell must succeed"
+    assert layerIndexAt(map.layers[0], .(4, 4)) == tileEmpty panic "despawning must clear the cell"
+    assert !tileEntityAt(entities, .(4, 4)).isValid panic "the cell must no longer be bound"
+    assert !despawnTile(world, entities, map, .(4, 4)) panic "despawning an empty cell must report nothing done"
+
+    // A tile entity killed behind the tilemap's back must still be swept up.
+    fin orphan = spawnTileOrNone(world, entities, map, 0, .(5, 5), 2, ::invalid)
+    world.despawn(orphan)
+    assert sweepTileEntities(world, entities) == 1 panic "the dead handle must be swept"
+    assert !tileEntityAt(entities, .(5, 5)).isValid panic "the swept cell must be unbound"
+}
+
+/** The clip clock, event window and sprite sampler must agree. */
+func checkPlayback() {
+    var clip = animationClip("walk", 1.0, .Repeat)
+    clipEvent(clip, 0.2, "foot", 1)
+    var player = playingPlayer(take clip)
+    player.advance(0.25)
+    assert eventName(playerEvent(player)) == "foot" panic "crossed marker"
+    player.advance(1.0)
+    assert player.localTime() == 0.25 panic "wrapped time"
+    fin frames = frameAnimation("walk", 2, 5, 4.0, .Repeat)
+    assert frames.frameAt(player.localTime()) == 3 panic "wrapped sprite"
+}
+
+func main() {
+    checkSpawn()
+    checkSync()
+    checkDespawn()
+    checkPlayback()
+    println("tilemap and animation integration passed")
+}
